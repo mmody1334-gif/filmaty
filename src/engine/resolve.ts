@@ -601,7 +601,7 @@ export interface BackupEmbedServer {
   qualities: Array<{ quality: string; stream: string }>;
 }
 
-// VidZee: the only embed host that still plays inside the site's sandboxed
+// VidZee: plays inside the site's sandboxed
 // iframe (verified live 2026-11-28 in Chrome with the exact sandbox flags:
 // Fight Club, Alexander 2004, Kingdom of Heaven, Breaking Bad, Bad Girls).
 export function vidzeeUrl(
@@ -617,7 +617,7 @@ export function vidzeeUrl(
 }
 
 /**
- * Sandbox-compatible (ad-free) embed servers.
+ * Sandbox-compatible (ad-free) embed servers: vidzee, vidsrc.pk, vidsrc.pm, moviesapi.to.
  * Verified live 2026-11-28: embedwave (its web.nxsha.app inner player now
  * refuses to load in a sandbox), 2embed ("Sandbox not allowed"), vidsrc.to /
  * vidsrc.me ("can't be embedded in a sandboxed frame"), vidrock and
@@ -633,7 +633,16 @@ export function buildEmbedServers(
 ): BackupEmbedServer[] {
   const s = season || 1;
   const e = episode || 1;
-  const defs: Array<[string, string]> = [["vidzee", vidzeeUrl(type, tmdbId, s, e)]];
+  const tv = type === "tv";
+  // All four verified live 2026-11-28 inside the sandbox (movies + episodes).
+  // moviesapi is last: it matches by title, so a remake can pick the wrong
+  // year (Spartacus 2004 played the 1960 film).
+  const defs: Array<[string, string]> = [
+    ["vidzee", vidzeeUrl(type, tmdbId, s, e)],
+    ["vidsrc-pk", tv ? `https://embed.vidsrc.pk/tv/${tmdbId}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${tmdbId}`],
+    ["vidsrc-pm", tv ? `https://vidsrc.pm/embed/tv/${tmdbId}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${tmdbId}`],
+    ["moviesapi", tv ? `https://moviesapi.to/tv/${tmdbId}-${s}-${e}` : `https://moviesapi.to/movie/${tmdbId}`],
+  ];
   return defs.map(([name, stream]) => ({
     name,
     embed: true,

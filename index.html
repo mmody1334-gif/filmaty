@@ -1071,10 +1071,17 @@
       } catch (e) {}
       return null;
     }
-    // The only embed that still plays inside the sandboxed iframe (ad-free).
+    // Embeds that play inside the sandboxed iframe (ad-free), verified live
+    // 2026-11-28. moviesapi matches by title, so it goes last.
     function buildClientEmbedFallbacks(type, id, s = 1, e = 1) {
       const tv = type === 'tv';
-      return [{ name: 'vidzee', embed: true, qualities: [{ quality: 'HD', stream: tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}` }] }];
+      const defs = [
+        ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
+        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
+        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
+        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
+      ];
+      return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
     }
     // Embeds that refuse a sandboxed iframe (verified live 2026-11-28), so
     // they run without one and may open ad popups (the Android app blocks
@@ -1084,6 +1091,7 @@
     function buildAdServers(type, id, s = 1, e = 1) {
       const tv = type === 'tv';
       const defs = [
+        tv ? `https://vidnest.fun/tv/${id}/${s}/${e}` : `https://vidnest.fun/movie/${id}`,
         tv ? `https://vidsrc.to/embed/tv/${id}/${s}/${e}` : `https://vidsrc.to/embed/movie/${id}`,
         tv ? `https://vidrock.net/tv/${id}/${s}/${e}` : `https://vidrock.net/movie/${id}`,
         tv ? `https://vidsrc.me/embed/tv?tmdb=${id}&season=${s}&episode=${e}` : `https://vidsrc.me/embed/movie?tmdb=${id}`,

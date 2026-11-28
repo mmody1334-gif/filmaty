@@ -357,10 +357,10 @@
     // Sandbox flags for the embed iframe: scripts + same-origin so the
     // player can run, but NO allow-popups / allow-top-navigation.
     const EMBED_SANDBOX = 'allow-same-origin allow-scripts allow-presentation allow-forms';
-    // Only VidZee still plays inside the sandboxed iframe (verified live
+    // Only these still play inside the sandboxed iframe (verified live
     // 2026-11-28); embedwave, 2embed, vidsrc, vidfast, nontongo and
     // multiembed all refuse the sandbox now.
-    const SAFE_TV_EMBEDS = new Set(['vidzee']);
+    const SAFE_TV_EMBEDS = new Set(['vidzee', 'vidsrc-pk', 'vidsrc-pm', 'moviesapi']);
     const TV_PLATFORM_LABELS = {
       shahid: '💚 شاهد VIP',
       watchit: '🟠 واتش إت',
@@ -405,6 +405,9 @@
       const tv = type === 'tv';
       const defs = [
         ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
+        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
+        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
+        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
       ];
       return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
     }
