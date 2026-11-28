@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -13,7 +15,17 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,19 +108,60 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun FilmatyApp() {
+    val ctx = LocalContext.current
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        Session.init(ctx)
+        Profile.load()
+        ready = true
+    }
+    if (!ready) {
+        Box(Modifier.fillMaxSize().background(Ink))
+        return
+    }
+    var showLogin by remember { mutableStateOf(Session.user == null && !Session.guest) }
+    if (showLogin) {
+        LoginScreen { showLogin = false }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf(0) }
     var stack by remember { mutableStateOf(listOf<Screen>(Screen.Home)) }
     val listState = rememberLazyListState()
     BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
+    BackHandler(enabled = stack.size == 1 && tab != 0) { tab = 0 }
+    val openItem = { item: Item -> stack = stack + Screen.Details(item) }
     Box(Modifier.fillMaxSize().background(Ink)) {
-        when (val s = stack.last()) {
-            is Screen.Home -> HomeScreen(listState) { item -> stack = stack + Screen.Details(item) }
-            is Screen.Details -> DetailsScreen(
-                base = s.item,
-                onBack = { stack = stack.dropLast(1) },
-                onOpen = { stack = stack + Screen.Details(it) },
-                onPlay = { sn, ep -> stack = stack + Screen.Player(s.item, sn, ep) },
-            )
-            is Screen.Player -> PlayerScreen(s.item, s.season, s.episode) { stack = stack.dropLast(1) }
+        AnimatedContent(
+            targetState = stack.last(),
+            transitionSpec = {
+                (fadeIn(tween(260)) + slideInHorizontally(tween(260)) { -it / 10 }) togetherWith fadeOut(tween(160))
+            },
+            label = "nav",
+        ) { s ->
+            when (s) {
+                is Screen.Home -> Box(Modifier.fillMaxSize()) {
+                    Crossfade(targetState = tab, animationSpec = tween(250), label = "tab") { tb ->
+                        when (tb) {
+                            0 -> HomeScreen(listState, openItem)
+                            1 -> SearchScreen(openItem)
+                            2 -> MyListScreen(openItem)
+                            else -> AccountScreen { showLogin = true }
+                        }
+                    }
+                    BottomBar(tab, { tab = it }, Modifier.align(Alignment.BottomCenter))
+                }
+                is Screen.Details -> DetailsScreen(
+                    base = s.item,
+                    onBack = { stack = stack.dropLast(1) },
+                    onOpen = openItem,
+                    onPlay = { sn, ep ->
+                        scope.launch { Profile.saveProgress(s.item, sn, ep) }
+                        stack = stack + Screen.Player(s.item, sn, ep)
+                    },
+                )
+                is Screen.Player -> PlayerScreen(s.item, s.season, s.episode) { stack = stack.dropLast(1) }
+            }
         }
     }
 }
@@ -183,7 +236,14 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
             if (d.hero.isNotEmpty()) item {
                 Column {
                     HorizontalPager(state = pager, contentPadding = PaddingValues(horizontal = 14.dp), pageSpacing = 12.dp) { i ->
-                        HeroCard(d.hero[i], onOpen)
+                        val off = abs((pager.currentPage - i) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
+                        Box(
+                            Modifier.graphicsLayer {
+                                val sc = 1f - 0.08f * off
+                                scaleX = sc; scaleY = sc
+                                alpha = 1f - 0.45f * off
+                            }
+                        ) { HeroCard(d.hero[i], onOpen) }
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
                         for (i in d.hero.indices) Dot(i == pager.currentPage)
@@ -191,6 +251,8 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
                     Spacer(Modifier.height(10.dp))
                 }
             }
+            if (Profile.progress.isNotEmpty()) item(key = "continue") { PosterRow("كمّل مشاهدة", Profile.progress, onOpen) }
+            if (Profile.myList.isNotEmpty()) item(key = "mylist") { PosterRow("قائمتي", Profile.myList, onOpen) }
             for ((title, list) in d.rows) item(key = title) { PosterRow(title, list, onOpen) }
         }
     }
@@ -251,6 +313,7 @@ fun DetailsScreen(
     }
     val d = detail
     val it0 = d?.item ?: base
+    val listScope = rememberCoroutineScope()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
         item {
             Box(Modifier.fillMaxWidth().height(330.dp)) {
@@ -292,6 +355,13 @@ fun DetailsScreen(
                     if (it0.type == "tv") "▶ شاهد الحلقة الأولى" else "▶ شاهد الآن",
                     Modifier.fillMaxWidth(),
                 ) { onPlay(season, 1) }
+                if (Session.user != null) {
+                    Spacer(Modifier.height(10.dp))
+                    GhostButton(
+                        if (Profile.inList(it0)) "✓ في قائمتي" else "+ قائمتي",
+                        Modifier.fillMaxWidth(),
+                    ) { listScope.launch { Profile.toggleList(it0) } }
+                }
             }
         }
         if (base.type == "tv" && d != null) {
@@ -365,7 +435,18 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                             settings.domStorageEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            webViewClient = WebViewClient()
+                            val srv = servers[sel]
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.setSupportMultipleWindows(false)
+                            webViewClient = object : WebViewClient() {
+                                // The player page is our own wrapper; anything
+                                // trying to replace it (ad redirects, popups
+                                // falling back into this WebView) is dropped.
+                                override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
+                                    req.isForMainFrame
+                                override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                                    if (isAdHost(req.url.host)) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
+                            }
                             webChromeClient = object : WebChromeClient() {
                                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                                     customView = view
@@ -384,11 +465,13 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                                     customCb = null
                                 }
                             }
-                            val url = servers[sel].second
+                            val url = srv.url
+                            val sandbox = if (srv.ads) "" else
+                                "sandbox='allow-scripts allow-same-origin allow-forms allow-presentation'"
                             val html = "<html><body style='margin:0;background:#000'><iframe src='" + url +
                                 "' style='border:0;width:100vw;height:100vh' allowfullscreen " +
                                 "allow='autoplay; fullscreen; encrypted-media; picture-in-picture' " +
-                                "sandbox='allow-scripts allow-same-origin allow-forms allow-presentation'></iframe></body></html>"
+                                sandbox + "></iframe></body></html>"
                             loadDataWithBaseURL(BASE, html, "text/html", "utf-8", null)
                         }
                     },
@@ -400,7 +483,7 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
         Text("السيرفر", style = t(16), modifier = Modifier.padding(horizontal = 18.dp))
         Spacer(Modifier.height(8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(servers.indices.toList()) { i -> Chip(servers[i].first, i == sel) { sel = i } }
+            items(servers.indices.toList()) { i -> Chip(servers[i].name, i == sel) { sel = i } }
         }
         Spacer(Modifier.height(14.dp))
         Text(

@@ -106,11 +106,47 @@ object Api {
         tmdb("/tv/$id/season/$season")?.optJSONArray("episodes")?.length() ?: 1
 }
 
-fun embedServers(type: String, id: Int, s: Int, e: Int): List<Pair<String, String>> {
+// Embed servers, verified live 2026-11-28 in Chrome.
+// ads = false: plays inside a sandboxed iframe (no popups, no redirects).
+// ads = true: refuses the sandbox, so it runs without one; the player then
+// blocks popups, page hijacks and known ad hosts itself.
+data class EmbedServer(val name: String, val url: String, val ads: Boolean)
+
+fun embedServers(type: String, id: Int, s: Int, e: Int): List<EmbedServer> {
     val tv = type == "tv"
-    return listOf(
-        "embedwave" to if (tv) "https://embedwave.cc/embed/tv/$id/$s/$e" else "https://embedwave.cc/embed/movie/$id",
-        "2embed" to if (tv) "https://www.2embed.cc/embedtv/$id&s=$s&e=$e" else "https://www.2embed.cc/embed/$id",
-        "2embed-2" to if (tv) "https://www.2embed.skin/embedtv/$id&s=$s&e=$e" else "https://www.2embed.skin/embed/$id",
-    )
+    val free = listOf(
+        "vidzee" to if (tv) "https://player.vidzee.wtf/embed/tv/$id/$s/$e" else "https://player.vidzee.wtf/embed/movie/$id",
+        "vidsrc-pk" to if (tv) "https://embed.vidsrc.pk/tv/$id/$s-$e" else "https://embed.vidsrc.pk/movie/$id",
+        "vidsrc-pm" to if (tv) "https://vidsrc.pm/embed/tv/$id/$s/$e" else "https://vidsrc.pm/embed/movie/$id",
+        // Matches by title: a remake can pick the wrong year, so it goes last.
+        "moviesapi" to if (tv) "https://moviesapi.to/tv/$id-$s-$e" else "https://moviesapi.to/movie/$id",
+    ).map { EmbedServer(it.first, it.second, false) }
+    val ads = listOf(
+        if (tv) "https://vidnest.fun/tv/$id/$s/$e" else "https://vidnest.fun/movie/$id",
+        if (tv) "https://vidsrc.to/embed/tv/$id/$s/$e" else "https://vidsrc.to/embed/movie/$id",
+        if (tv) "https://vidrock.net/tv/$id/$s/$e" else "https://vidrock.net/movie/$id",
+        if (tv) "https://vidsrc.me/embed/tv?tmdb=$id&season=$s&episode=$e" else "https://vidsrc.me/embed/movie?tmdb=$id",
+        if (tv) "https://embedwave.cc/embed/tv/$id/$s/$e" else "https://embedwave.cc/embed/movie/$id",
+        if (tv) "https://www.2embed.cc/embedtv/$id&s=$s&e=$e" else "https://www.2embed.cc/embed/$id",
+    ).mapIndexed { i, u -> EmbedServer("Server ${i + 1} (ads)", u, true) }
+    return free + ads
+}
+
+val AD_HOSTS = setOf(
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+    "google-analytics.com", "googletagmanager.com", "popads.net", "popcash.net",
+    "propellerads.com", "propellerclick.com", "adsterra.com", "adsterratools.com",
+    "exoclick.com", "exosrv.com", "juicyads.com", "trafficjunky.net", "hilltopads.net",
+    "a-ads.com", "adcash.com", "admaven.com", "ad-maven.com", "clickadu.com", "onclickads.net",
+    "onclkds.com", "richpush.co", "pushame.com", "mgid.com", "outbrain.com", "taboola.com",
+    "revcontent.com", "zeropark.com", "monetag.com", "ophoacit.com", "acscdn.com",
+    "highperformanceformat.com", "profitableratecpm.com", "effectivegatecpm.com",
+    "realsrv.com", "tsyndicate.com", "dtscout.com", "histats.com", "yandex.ru",
+    "adskeeper.co.uk", "bidvertiser.com", "popmyads.com", "whos.amung.us",
+    "cloudfront-ads.net", "ads.mobidea.com", "tagivi.com",
+)
+
+fun isAdHost(host: String?): Boolean {
+    val h = host?.lowercase() ?: return false
+    return AD_HOSTS.any { h == it || h.endsWith(".$it") }
 }

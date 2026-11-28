@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -77,7 +78,7 @@ fun SectionTitle(text: String) {
 
 @Composable
 fun PosterCard(item: Item, width: Dp = 122.dp, onClick: () -> Unit) {
-    Column(Modifier.width(width).clickable { onClick() }) {
+    Column(Modifier.width(width).pressable { onClick() }) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(16.dp))
@@ -117,7 +118,7 @@ fun PosterRow(title: String, list: List<Item>, onOpen: (Item) -> Unit) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
     ) {
-        items(list, key = { it.type + it.id }) { PosterCard(it) { onOpen(it) } }
+        itemsIndexed(list, key = { _, it -> it.type + it.id }) { idx, it -> Box(Modifier.reveal(idx)) { PosterCard(it) { onOpen(it) } } }
     }
     Spacer(Modifier.height(8.dp))
 }
