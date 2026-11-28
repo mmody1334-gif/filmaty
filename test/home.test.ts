@@ -304,8 +304,8 @@ test("built webapp gives slow streams 45s and always sandboxes the embed iframe"
   for (const s of [
     "setAttribute('sandbox', EMBEDWAVE_SANDBOX)",
     "loadEmbedFallback",
-    // The embedwave server name (its embed URL is built server-side).
-    "'embedwave'",
+    // The ad-free sandboxed embed (vidzee) client fallback.
+    "player.vidzee.wtf",
     "allow-popups",
   ]) {
     assert.ok(FILMATY_WEBAPP_HTML.includes(s), `built webapp must contain: ${s}`);

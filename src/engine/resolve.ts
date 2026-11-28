@@ -601,11 +601,29 @@ export interface BackupEmbedServer {
   qualities: Array<{ quality: string; stream: string }>;
 }
 
+// VidZee: the only embed host that still plays inside the site's sandboxed
+// iframe (verified live 2026-11-28 in Chrome with the exact sandbox flags:
+// Fight Club, Alexander 2004, Kingdom of Heaven, Breaking Bad, Bad Girls).
+export function vidzeeUrl(
+  type: "movie" | "tv",
+  tmdbId: number,
+  season?: number,
+  episode?: number,
+): string {
+  if (type === "tv") {
+    return `https://player.vidzee.wtf/embed/tv/${tmdbId}/${season || 1}/${episode || 1}`;
+  }
+  return `https://player.vidzee.wtf/embed/movie/${tmdbId}`;
+}
+
 /**
- * Build ordered list of sandbox-compatible embed servers (EmbedWave primary + 2 backups).
- * Every server here was verified to play inside the site's sandboxed iframe
- * (no allow-popups). nontongo/vidfast/multiembed were removed: they detect the
- * sandbox and render "Please Disable Sandbox" instead of a player.
+ * Sandbox-compatible (ad-free) embed servers.
+ * Verified live 2026-11-28: embedwave (its web.nxsha.app inner player now
+ * refuses to load in a sandbox), 2embed ("Sandbox not allowed"), vidsrc.to /
+ * vidsrc.me ("can't be embedded in a sandboxed frame"), vidrock and
+ * nontongo/multiembed all refuse the sandbox, so they are offered only as the
+ * unsandboxed "Server N (ads)" list built by the frontend. vidfast refuses to
+ * be framed at all and is gone.
  */
 export function buildEmbedServers(
   type: "movie" | "tv",
@@ -615,12 +633,7 @@ export function buildEmbedServers(
 ): BackupEmbedServer[] {
   const s = season || 1;
   const e = episode || 1;
-  const tv = type === "tv";
-  const defs: Array<[string, string]> = [
-    ["embedwave", embedwaveUrl(type, tmdbId, s, e)],
-    ["2embed", tv ? `https://www.2embed.cc/embedtv/${tmdbId}&s=${s}&e=${e}` : `https://www.2embed.cc/embed/${tmdbId}`],
-    ["2embed-2", tv ? `https://www.2embed.skin/embedtv/${tmdbId}&s=${s}&e=${e}` : `https://www.2embed.skin/embed/${tmdbId}`],
-  ];
+  const defs: Array<[string, string]> = [["vidzee", vidzeeUrl(type, tmdbId, s, e)]];
   return defs.map(([name, stream]) => ({
     name,
     embed: true,

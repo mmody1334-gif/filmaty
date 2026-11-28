@@ -357,7 +357,10 @@
     // Sandbox flags for the embed iframe: scripts + same-origin so the
     // player can run, but NO allow-popups / allow-top-navigation.
     const EMBED_SANDBOX = 'allow-same-origin allow-scripts allow-presentation allow-forms';
-    const SAFE_TV_EMBEDS = new Set(['embedwave', '2embed', 'nontongo', '2embed-2', 'vidfast', 'multiembed']);
+    // Only VidZee still plays inside the sandboxed iframe (verified live
+    // 2026-11-28); embedwave, 2embed, vidsrc, vidfast, nontongo and
+    // multiembed all refuse the sandbox now.
+    const SAFE_TV_EMBEDS = new Set(['vidzee']);
     const TV_PLATFORM_LABELS = {
       shahid: '💚 شاهد VIP',
       watchit: '🟠 واتش إت',
@@ -401,12 +404,7 @@
     function buildTvEmbedFallbacks(type, id, s = 1, e = 1) {
       const tv = type === 'tv';
       const defs = [
-        ['embedwave', tv ? `https://embedwave.cc/embed/tv/${id}/${s}/${e}` : `https://embedwave.cc/embed/movie/${id}`],
-        ['2embed', tv ? `https://www.2embed.cc/embedtv/${id}&s=${s}&e=${e}` : `https://www.2embed.cc/embed/${id}`],
-        ['nontongo', tv ? `https://www.nontongo.win/embed/tv/${id}/${s}/${e}` : `https://www.nontongo.win/embed/movie/${id}`],
-        ['2embed-2', tv ? `https://www.2embed.skin/embedtv/${id}&s=${s}&e=${e}` : `https://www.2embed.skin/embed/${id}`],
-        ['vidfast', tv ? `https://vidfast.pro/tv/${id}/${s}/${e}` : `https://vidfast.pro/movie/${id}`],
-        ['multiembed', tv ? `https://multiembed.mov/?video_id=${id}&tmdb=1&s=${s}&e=${e}` : `https://multiembed.mov/?video_id=${id}&tmdb=1`],
+        ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
       ];
       return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
     }
@@ -2288,7 +2286,7 @@
       // (with its provider name), EmbedWave and backup embeds follow. The direct
       // server is the primary one and is pre-selected.
       serversRow.innerHTML = currentServers.map((s, i) => `
-        <button data-server="${i}" class="tv-server tv-focus ${i === selectedServerIdx ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'} rounded-xl px-6 py-4 text-lg font-bold border border-brand-border hover:bg-red-600 hover:text-white transition">${s.name === 'embedwave' ? '▶ EmbedWave' : (isEmbedServer(s) ? `▶ بديل (${s.name})` : `▶ مباشر (${s.name})`)}</button>
+        <button data-server="${i}" class="tv-server tv-focus ${i === selectedServerIdx ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'} rounded-xl px-6 py-4 text-lg font-bold border border-brand-border hover:bg-red-600 hover:text-white transition">${s.name === 'vidzee' ? '▶ VidZee' : (isEmbedServer(s) ? `▶ بديل (${s.name})` : `▶ مباشر (${s.name})`)}</button>
       `).join('');
       const server = selectedServer();
       qualitiesRow.innerHTML = (server ? server.qualities : []).map((q, i) => `

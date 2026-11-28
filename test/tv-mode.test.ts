@@ -24,7 +24,7 @@ test("TV page exists and uses the same Worker API", () => {
     assert.ok(tv.includes(endpoint), `TV page must call ${endpoint}`);
   }
   assert.ok(tv.includes("<video"), "TV page must have a native <video> player");
-  assert.ok(tv.includes("embedwave"), "TV page must offer the sandboxed embed server");
+  assert.ok(tv.includes("vidzee"), "TV page must offer the sandboxed embed server");
 });
 
 test("TV page has remote (D-pad) navigation with a visible focus ring", () => {
@@ -93,7 +93,7 @@ test("TV page has a Netflix-cinematic look: hero banner + poster rows on a near-
 test("TV page offers an explicit direct-vs-embedwave choice, direct first", () => {
   const tv = readFileSync(tvPath, "utf-8");
   assert.ok(tv.includes("مباشر"), "TV page must offer a direct (مباشر) choice");
-  assert.ok(tv.includes("EmbedWave"), "TV page must still offer EmbedWave");
+  assert.ok(tv.includes("VidZee"), "TV page must still offer the ad-free VidZee embed");
   assert.ok(tv.includes("المباشر هو الأساسي"), "TV page must say the direct player is the primary one");
   assert.ok(tv.includes("30000"), "TV resolve must allow 30s for slow direct copies");
   assert.ok(tv.includes("playEmbedwaveFallback"), "TV page must fall back to the embed when the resolve fails");

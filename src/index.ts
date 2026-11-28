@@ -687,8 +687,9 @@ async function handleApiResolve(
     episode !== undefined && Number.isInteger(episode) && episode > 0 ? episode : undefined;
 
   const publicBase = env.PUBLIC_BASE || url.origin;
-  // EmbedWave is the primary embed fallback followed by 5 backup embeds:
-  // all play inside a sandboxed iframe (popups/redirects blocked).
+  // Ad-free embed fallback (VidZee): plays inside a sandboxed iframe
+  // (popups/redirects blocked). The unsandboxed "(ads)" servers are added
+  // by the frontend.
   const embedServers = buildEmbedServers(type, id, seasonNum, episodeNum);
 
   const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum);
