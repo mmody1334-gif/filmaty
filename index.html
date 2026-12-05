@@ -648,6 +648,7 @@
         <div id="playerContainer" class="hidden relative aspect-video w-full bg-black select-none shrink-0">
           <iframe id="videoIframe" class="w-full h-full" src="" allowfullscreen frameborder="0" referrerpolicy="origin" allow="fullscreen; autoplay; encrypted-media"></iframe>
           <video id="videoNative" class="hidden w-full h-full bg-black" controls playsinline preload="metadata"></video>
+          <div id="embedSubOverlay" dir="rtl" class="hidden absolute inset-x-0 bottom-12 px-3 text-center pointer-events-none z-20"><span id="embedSubText" class="inline-block max-w-[92%] px-2.5 py-1 rounded bg-black/75 text-white font-bold leading-relaxed whitespace-pre-line"></span></div>
           <div id="iframeSpinner" class="hidden absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 text-white text-sm font-bold pointer-events-none">
             <span class="w-8 h-8 border-2 border-red-500 border-t-transparent rounded-full animate-spin" aria-hidden="true"></span>
             <span id="iframeSpinnerLabel">⏳ جاري تحميل المشغّل...</span>
@@ -727,6 +728,32 @@
             <button id="btnPip" type="button" aria-label="صورة داخل صورة" class="min-h-[44px] px-3 py-1.5 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] hover:border-white transition cursor-pointer">صورة داخل صورة</button>
           </div>
           <div class="flex items-center gap-2">
+            <div class="relative">
+              <button id="btnEmbedSub" type="button" aria-label="ترجمة عربية" class="hidden min-h-[44px] px-3 py-1.5 rounded-md bg-[#232323] text-emerald-300 border border-[#737373] hover:border-white transition cursor-pointer">CC عربي</button>
+              <div id="embedSubMenu" class="hidden fixed bottom-16 left-4 sm:absolute sm:bottom-full sm:left-0 sm:mb-2 z-50 w-72 max-w-[90vw] p-3 rounded-xl bg-[#16161c] border border-neutral-700 shadow-2xl space-y-2.5 text-xs font-bold">
+                <div class="flex items-center justify-between gap-2 border-b border-neutral-800 pb-1.5">
+                  <span class="text-white font-black">الترجمة العربية للسيرفر ده</span>
+                  <button id="embedSubClose" type="button" aria-label="إغلاق" class="min-w-[32px] min-h-[32px] rounded bg-[#232323] text-neutral-300 hover:text-white cursor-pointer">✕</button>
+                </div>
+                <div id="embedSubTracks" class="space-y-1 max-h-28 overflow-y-auto"></div>
+                <div class="text-neutral-400 leading-relaxed">اضغط ▶ مع بداية الفيلم، ولو متأخرة اكتب الوقت الحالي من المشغّل وده يظبطها.</div>
+                <div class="flex items-center justify-between gap-2">
+                  <button id="embedSubPlay" type="button" class="min-h-[38px] px-3 rounded bg-[#e50914] text-white cursor-pointer">▶ ابدأ</button>
+                  <span id="embedSubClock" dir="ltr" class="text-amber-300 text-sm">00:00</span>
+                  <div class="flex gap-1">
+                    <button type="button" data-es-seek="-10" class="es-seek min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">-10ث</button>
+                    <button type="button" data-es-seek="-1" class="es-seek min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">-1ث</button>
+                    <button type="button" data-es-seek="1" class="es-seek min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">+1ث</button>
+                    <button type="button" data-es-seek="10" class="es-seek min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">+10ث</button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input id="embedSubSetInput" dir="ltr" inputmode="numeric" placeholder="مثلا 12:30" class="flex-1 min-h-[36px] px-2 rounded bg-[#232323] border border-neutral-700 text-white" />
+                  <button id="embedSubSetBtn" type="button" class="min-h-[36px] px-3 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">اضبط</button>
+                  <button id="embedSubOff" type="button" class="min-h-[36px] px-3 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">إيقاف</button>
+                </div>
+              </div>
+            </div>
             <button id="btnNextBackupServer" type="button" aria-label="تجربة سيرفر بديل" class="hidden min-h-[44px] px-3 py-1.5 rounded-md bg-[#232323] text-amber-300 border border-[#737373] hover:border-white transition cursor-pointer">🔄 سيرفر بديل</button>
             <button id="btnTheater" type="button" aria-label="وضع المسرح" aria-pressed="false" class="hidden sm:inline-flex items-center min-h-[44px] px-3 py-1.5 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] hover:border-amber-500 transition">وضع المسرح</button>
             <button id="btnFullscreen" type="button" aria-label="ملء الشاشة" class="min-h-[44px] px-3 py-1.5 rounded-md bg-[#e50914] text-white hover:bg-red-700 transition">⛶ ملء الشاشة</button>
@@ -3622,6 +3649,7 @@
       clearNativePlayTimeout();
       clearNativeSubtitles();
       document.getElementById('subtitleMenu')?.classList.add('hidden');
+      document.getElementById('embedSubMenu')?.classList.add('hidden');
       document.getElementById('btnSkipIntro')?.classList.add('hidden');
       document.getElementById('gestureHud')?.classList.add('hidden');
       videoNative.style.filter = '';
@@ -3684,6 +3712,7 @@
       nativeGroup.classList.toggle('hidden', !!isEmbed);
       nativeGroup.classList.toggle('flex', !isEmbed);
       if (fsBtn) fsBtn.classList.toggle('hidden', !!isEmbed);
+      document.getElementById('btnEmbedSub')?.classList.toggle('hidden', !isEmbed);
       const nextSrvBtn = document.getElementById('btnNextBackupServer');
       if (nextSrvBtn) nextSrvBtn.classList.toggle('hidden', !(currentServers && currentServers.length > 1));
     }
@@ -4091,8 +4120,10 @@
         videoIframe.src = quality.stream;
         playerContainer.classList.remove('hidden');
         updatePlayerToolbarVisibility(true);
+        embedSubInit();
         return;
       }
+      embedSubStop(true);
       hideIframeSpinner();
       videoIframe.src = '';
       videoIframe.classList.add('hidden');
@@ -4521,6 +4552,143 @@
       const type = currentItem.media_type === 'tv' ? 'tv' : 'movie';
       return type === 'tv' ? `tv:${currentItem.id}:${selectedSeason}:${selectedEpisode}` : `movie:${currentItem.id}`;
     }
+
+
+    // ---- Arabic subtitles over embed servers --------------------------
+    // Embed iframes are cross-origin, so we cannot add a track to them or
+    // read their clock. Instead our own Arabic subtitle is drawn on top of
+    // the iframe with a clock the viewer starts and can nudge.
+    let esCues = [], esTracks = [], esKey = '', esTime = 0, esRunning = false, esLastTs = 0, esTimer = null, esActiveLabel = '';
+    function esFmt(t) {
+      t = Math.max(0, Math.floor(t));
+      const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+      const mm = String(m).padStart(2, '0'), ss = String(sec).padStart(2, '0');
+      return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+    function esParseCues(vtt) {
+      const out = [];
+      String(vtt || '').replace(/\r/g, '').split(/\n{2,}/).forEach((blk) => {
+        const lines = blk.split('\n');
+        const i = lines.findIndex((l) => l.includes('-->'));
+        if (i < 0) return;
+        const m = lines[i].match(/(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3})/);
+        if (!m) return;
+        const text = lines.slice(i + 1).join('\n').replace(/<[^>]*>/g, '').replace(/\{[^}]*\}/g, '').trim();
+        if (text) out.push({ a: vttStampToSec(m[1].replace(',', '.')), b: vttStampToSec(m[2].replace(',', '.')), text });
+      });
+      return out;
+    }
+    function esRender() {
+      const ov = document.getElementById('embedSubOverlay');
+      const tx = document.getElementById('embedSubText');
+      const clk = document.getElementById('embedSubClock');
+      if (clk) clk.textContent = esFmt(esTime);
+      if (!ov || !tx) return;
+      const cue = esCues.length ? esCues.find((c) => esTime >= c.a && esTime < c.b) : null;
+      const sizes = { sm: '0.95rem', md: '1.2rem', lg: '1.5rem' };
+      const cols = { white: '#fff', yellow: '#fde047', green: '#86efac', cyan: '#67e8f9' };
+      tx.style.fontSize = sizes[subFontSize] || sizes.md;
+      tx.style.color = cols[subFontColor] || '#fff';
+      if (cue) { tx.textContent = cue.text; ov.classList.remove('hidden'); } else { tx.textContent = ''; ov.classList.add('hidden'); }
+    }
+    function esTick() {
+      const now = performance.now();
+      if (esRunning) esTime += (now - esLastTs) / 1000;
+      esLastTs = now;
+      esRender();
+    }
+    function esSetRunning(on) {
+      esRunning = !!on;
+      esLastTs = performance.now();
+      const b = document.getElementById('embedSubPlay');
+      if (b) b.textContent = esRunning ? '⏸ إيقاف مؤقت' : '▶ ابدأ';
+      if (esRunning && !esTimer) esTimer = setInterval(esTick, 250);
+      if (!esRunning && esTimer) { clearInterval(esTimer); esTimer = null; }
+      esRender();
+    }
+    function embedSubStop(clear) {
+      esSetRunning(false);
+      if (clear) { esCues = []; esActiveLabel = ''; esKey = ''; esTime = 0; }
+      document.getElementById('embedSubMenu')?.classList.add('hidden');
+      esRender();
+    }
+    async function esUseTrack(tr, quiet) {
+      try {
+        const res = await fetch(tr.proxyUrl);
+        if (!res.ok) throw new Error('sub_err');
+        esCues = esParseCues(await res.text());
+        esActiveLabel = tr.label;
+        if (!esCues.length) throw new Error('empty');
+        saveSubLangPref(subLangOf(tr));
+        if (!quiet) showToast(`تم تفعيل: ${tr.label}`);
+        esRenderList();
+        esRender();
+        return true;
+      } catch (e) {
+        if (!quiet) showToast('تعذر تحميل ملف الترجمة');
+        return false;
+      }
+    }
+    function esRenderList() {
+      const list = document.getElementById('embedSubTracks');
+      if (!list) return;
+      list.innerHTML = '';
+      if (!esTracks.length) {
+        list.innerHTML = '<div class="text-[11px] text-neutral-400 py-1">لم تتوفر ترجمات لهذا العنوان.</div>';
+        return;
+      }
+      esTracks.forEach((tr) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        const on = tr.label === esActiveLabel;
+        b.className = 'w-full text-right px-2.5 py-2 rounded bg-[#232323] border hover:border-[#e50914] text-white cursor-pointer ' + (on ? 'border-emerald-500' : 'border-neutral-700');
+        b.textContent = (on ? '✓ ' : '') + tr.label;
+        b.addEventListener('click', () => esUseTrack(tr));
+        list.appendChild(b);
+      });
+    }
+    async function embedSubInit() {
+      if (!currentItem) return;
+      const key = currentSubMediaKey();
+      if (key === esKey && esTracks.length) { esRender(); return; }
+      esKey = key; esTime = 0; esCues = []; esActiveLabel = ''; esTracks = [];
+      esSetRunning(false);
+      const list = document.getElementById('embedSubTracks');
+      if (list) list.innerHTML = '<div class="text-neutral-400 py-1">⏳ جاري البحث عن الترجمة...</div>';
+      const type = currentItem.media_type === 'tv' ? 'tv' : 'movie';
+      const qs = new URLSearchParams({ type, id: String(currentItem.id) });
+      if (type === 'tv') { qs.set('s', String(selectedSeason)); qs.set('e', String(selectedEpisode)); }
+      try {
+        const res = await fetch(`${API_BASE}/api/subtitles?${qs.toString()}`);
+        const data = await res.json();
+        if (key !== currentSubMediaKey()) return;
+        esTracks = (data && Array.isArray(data.tracks)) ? data.tracks : [];
+      } catch (e) { esTracks = []; }
+      esRenderList();
+      const pref = readSubLangPref();
+      if (pref === 'off') return;
+      const tr = esTracks.find((t) => subLangOf(t) === pref) || esTracks.find((t) => subLangOf(t) === 'ar');
+      if (tr && await esUseTrack(tr, true)) showToast('الترجمة العربية جاهزة: اضغط "CC عربي" وابدأها مع الفيلم');
+    }
+    document.getElementById('btnEmbedSub')?.addEventListener('click', () => document.getElementById('embedSubMenu')?.classList.toggle('hidden'));
+    document.getElementById('embedSubClose')?.addEventListener('click', () => document.getElementById('embedSubMenu')?.classList.add('hidden'));
+    document.getElementById('embedSubPlay')?.addEventListener('click', () => esSetRunning(!esRunning));
+    document.querySelectorAll('.es-seek').forEach((b) => b.addEventListener('click', () => {
+      esTime = Math.max(0, esTime + Number(b.dataset.esSeek || 0));
+      esRender();
+    }));
+    document.getElementById('embedSubSetBtn')?.addEventListener('click', () => {
+      const v = String(document.getElementById('embedSubSetInput')?.value || '').trim();
+      const parts = v.split(':').map((x) => Number(x));
+      if (!v || parts.some((x) => !Number.isFinite(x)) || parts.length > 3) { showToast('اكتب الوقت بالشكل 12:30'); return; }
+      esTime = parts.reduce((acc, x) => acc * 60 + x, 0);
+      esLastTs = performance.now();
+      esRender();
+    });
+    document.getElementById('embedSubOff')?.addEventListener('click', () => {
+      esCues = []; esActiveLabel = ''; esSetRunning(false); saveSubLangPref('off'); esRenderList(); esRender();
+      showToast('تم إيقاف الترجمة');
+    });
 
     document.getElementById('btnSubtitles')?.addEventListener('click', () => {
       document.getElementById('subtitleMenu')?.classList.toggle('hidden');
