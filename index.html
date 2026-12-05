@@ -736,7 +736,7 @@
                   <button id="embedSubClose" type="button" aria-label="إغلاق" class="min-w-[32px] min-h-[32px] rounded bg-[#232323] text-neutral-300 hover:text-white cursor-pointer">✕</button>
                 </div>
                 <div id="embedSubTracks" class="space-y-1 max-h-28 overflow-y-auto"></div>
-                <div class="text-neutral-400 leading-relaxed">اضغط ▶ مع بداية الفيلم، ولو متأخرة اكتب الوقت الحالي من المشغّل وده يظبطها.</div>
+                <div class="text-neutral-400 leading-relaxed">بتتزامن تلقائي مع الفيديو في vidzee و vidsrc-pm. باقي السيرفرات بتبدأ لما تدوس تشغيل، ولو اتأخرت ظبطها من تحت.</div>
                 <div class="flex items-center justify-between gap-2">
                   <button id="embedSubPlay" type="button" class="min-h-[38px] px-3 rounded bg-[#e50914] text-white cursor-pointer">▶ ابدأ</button>
                   <span id="embedSubClock" dir="ltr" class="text-amber-300 text-sm">00:00</span>
@@ -1121,8 +1121,8 @@
       const tv = type === 'tv';
       const defs = [
         ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
-        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
         ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
+        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
         ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
       ];
       return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
@@ -4120,6 +4120,7 @@
         videoIframe.src = quality.stream;
         playerContainer.classList.remove('hidden');
         updatePlayerToolbarVisibility(true);
+        esSigSeen = false; esSetRunning(false);
         embedSubInit();
         return;
       }
@@ -4558,6 +4559,7 @@
     // Embed iframes are cross-origin, so we cannot add a track to them or
     // read their clock. Instead our own Arabic subtitle is drawn on top of
     // the iframe with a clock the viewer starts and can nudge.
+    let esSigSeen = false, esSigAt = 0;
     let esCues = [], esTracks = [], esKey = '', esTime = 0, esRunning = false, esLastTs = 0, esTimer = null, esActiveLabel = '';
     function esFmt(t) {
       t = Math.max(0, Math.floor(t));
@@ -4593,7 +4595,7 @@
     }
     function esTick() {
       const now = performance.now();
-      if (esRunning) esTime += (now - esLastTs) / 1000;
+      if (esRunning && (!esSigSeen || now - esSigAt < 2500)) esTime += (now - esLastTs) / 1000;
       esLastTs = now;
       esRender();
     }
@@ -4668,8 +4670,40 @@
       const pref = readSubLangPref();
       if (pref === 'off') return;
       const tr = esTracks.find((t) => subLangOf(t) === pref) || esTracks.find((t) => subLangOf(t) === 'ar');
-      if (tr && await esUseTrack(tr, true)) showToast('الترجمة العربية جاهزة: اضغط "CC عربي" وابدأها مع الفيلم');
+      if (tr && await esUseTrack(tr, true)) showToast('الترجمة العربية جاهزة وهتشتغل تلقائي مع التشغيل');
     }
+    // Real auto-sync: some embeds (vidzee, vidsrc-pm/vidprime) post their
+    // playback time to the parent page, so the Arabic cues follow the video.
+    window.addEventListener('message', (ev) => {
+      if (!ev || !videoIframe || ev.source !== videoIframe.contentWindow) return;
+      let payload = ev.data;
+      if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (e) { return; } }
+      if (!payload || typeof payload !== 'object') return;
+      const d = (payload.data && typeof payload.data === 'object') ? payload.data : payload;
+      const evn = String(d.event || payload.event || '').toLowerCase();
+      const t = Number(d.currentTime ?? payload.currentTime);
+      if (!Number.isFinite(t) || !esCues.length) return;
+      const now = performance.now();
+      if (evn === 'pause' || evn === 'ended') { esSigSeen = true; esSigAt = 0; esTime = t; esRender(); return; }
+      if (['timeupdate', 'play', 'playing', 'seeked', 'seeking'].includes(evn)) {
+        const first = !esSigSeen;
+        esSigSeen = true; esSigAt = now; esTime = t; esLastTs = now;
+        if (!esRunning) esSetRunning(true);
+        if (first) showToast('الترجمة العربية شغالة ومتزامنة تلقائي');
+        else esRender();
+      }
+    });
+    // Servers that send no playback time: start the clock when the viewer
+    // first taps inside the player (best effort, can be a bit late).
+    window.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (document.activeElement === videoIframe && !esSigSeen && !esRunning && esCues.length &&
+            !playerContainer.classList.contains('hidden') && isEmbedServer(selectedServer())) {
+          esSetRunning(true);
+          showToast('الترجمة بدأت مع تشغيلك (السيرفر ده مابيبعتش وقت الفيديو)');
+        }
+      }, 60);
+    });
     document.getElementById('btnEmbedSub')?.addEventListener('click', () => document.getElementById('embedSubMenu')?.classList.toggle('hidden'));
     document.getElementById('embedSubClose')?.addEventListener('click', () => document.getElementById('embedSubMenu')?.classList.add('hidden'));
     document.getElementById('embedSubPlay')?.addEventListener('click', () => esSetRunning(!esRunning));
