@@ -90,6 +90,7 @@ object Session {
         sp?.edit()?.clear()?.apply()
         user = null; pin = ""; guest = false
         Profile.progress = emptyList()
+        Profile.watched = emptySet()
         Profile.myList = emptyList()
     }
 }
@@ -99,6 +100,7 @@ class LoginResult(val ok: Boolean, val message: String)
 object Profile {
     var progress by mutableStateOf(listOf<Item>())
     var myList by mutableStateOf(listOf<Item>())
+    var watched by mutableStateOf(setOf<String>())
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -171,6 +173,7 @@ object Profile {
         if (r.optBoolean("locked")) return
         val p = r.optJSONObject("profile") ?: return
         progress = mapItems(p.optJSONObject("progress"), "updated")
+        watched = p.optJSONObject("progress")?.keys()?.asSequence()?.toSet() ?: emptySet()
         myList = mapItems(p.optJSONObject("myList"), "added")
     }
 
@@ -189,6 +192,7 @@ object Profile {
             .put("progress", JSONObject().put(key, entry)).put("updatedAt", now)
         http("$BASE/api/profile", b.toString())
         progress = listOf(item) + progress.filter { !(it.type == item.type && it.id == item.id) }
+        watched = watched + key
     }
 
     fun inList(item: Item) = myList.any { it.type == item.type && it.id == item.id }
