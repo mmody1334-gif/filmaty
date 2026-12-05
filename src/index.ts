@@ -33,6 +33,7 @@ import {
   browseTitles,
 } from "./engine/browse.ts";
 import { getEgyptTop10 } from "./engine/top10.ts";
+import { getServerPenalties, recordServerReport } from "./engine/serverhealth.ts";
 import { archiveResolvedStreamD1 } from "./engine/db.ts";
 import { handleApiSubtitles } from "./engine/subtitles.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
@@ -139,6 +140,22 @@ export default {
 
     if (url.pathname === "/api/tv-command" && request.method === "GET") {
       return handleApiTvCommandGet(request, env, url);
+    }
+
+    if (url.pathname === "/api/server-report" && request.method === "POST") {
+      return handleApiServerReport(request, env);
+    }
+
+    if (url.pathname === "/api/server-penalties" && request.method === "GET") {
+      const penalties = await getServerPenalties(env);
+      return new Response(JSON.stringify({ ok: true, threshold: 3, penalties }), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=60",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
     }
 
     if (url.pathname === "/api/profile" && request.method === "GET") {
@@ -273,6 +290,23 @@ async function handleApiView(request: Request, env: Env): Promise<Response> {
   }
   const { count } = await recordView(env, type, id);
   return jsonResponse({ ok: true, count }, 200);
+}
+
+// POST /api/server-report { name } -> { ok, counted }. A viewer says the
+// selected server does not work; enough reports lower its rank in the player.
+async function handleApiServerReport(request: Request, env: Env): Promise<Response> {
+  let body: { name?: unknown } | null = null;
+  try {
+    body = (await request.json()) as { name?: unknown };
+  } catch {
+    return jsonResponse({ ok: false, error: "invalid json" }, 400);
+  }
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (!(await checkResolveRateLimit(env, ip, "server-report", 30))) {
+    return jsonResponse({ ok: false, error: "rate_limited" }, 429);
+  }
+  const r = await recordServerReport(env, body?.name, ip);
+  return jsonResponse(r, r.ok ? 200 : 400);
 }
 
 // GET /api/home -> { ok, mostWatched, topRated } (KV-cached 10 min).
