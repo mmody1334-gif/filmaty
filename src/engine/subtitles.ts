@@ -14,6 +14,8 @@ export interface SubtitleTrackItem {
   langCode: "ar" | "en";
   label: string;
   proxyUrl: string;
+  /** true when the Arabic text is machine-translated from another language. */
+  machine?: boolean;
 }
 
 function corsHeaders(): Record<string, string> {
@@ -114,6 +116,178 @@ function mapLangCode(lang: string): "ar" | "en" | null {
   return null;
 }
 
+const LANG_NAMES_AR: Record<string, string> = {
+  eng: "الإنجليزية", fra: "الفرنسية", spa: "الإسبانية", por: "البرتغالية", pob: "البرتغالية",
+  ita: "الإيطالية", deu: "الألمانية", tur: "التركية", rus: "الروسية", nld: "الهولندية",
+  pol: "البولندية", swe: "السويدية", dan: "الدنماركية", nor: "النرويجية", fin: "الفنلندية",
+  ell: "اليونانية", heb: "العبرية", fas: "الفارسية", hun: "المجرية", ces: "التشيكية",
+  ron: "الرومانية", bul: "البلغارية", hrv: "الكرواتية", srp: "الصربية", slv: "السلوفينية",
+  ind: "الإندونيسية", zho: "الصينية", chi: "الصينية", jpn: "اليابانية", kor: "الكورية",
+  hin: "الهندية", vie: "الفيتنامية", tha: "التايلاندية", ukr: "الأوكرانية", isl: "الأيسلندية",
+};
+/** Preferred source languages for machine translation to Arabic (best quality first). */
+const MT_SOURCE_ORDER = [
+  "eng", "fra", "spa", "por", "pob", "ita", "deu", "tur", "rus", "nld", "pol", "swe", "dan", "nor", "fin",
+  "ell", "heb", "fas", "hun", "ces", "ron", "bul", "hrv", "srp", "slv", "ind", "ukr",
+];
+const MT_MAX_CUES_CHARS = 450_000;
+const MT_BATCH_CHARS = 4500;
+const MT_CONCURRENCY = 4;
+const MT_CACHE_TTL = 7 * 24 * 3600;
+
+interface RawSub { lang?: string; id?: string; url?: string }
+
+function pickMtSource(subs: RawSub[]): { sub: RawSub; code: string } | null {
+  const byLang = new Map<string, RawSub>();
+  for (const it of subs) {
+    const code = String(it?.lang || "").trim().toLowerCase();
+    if (!code || !isAllowedSubtitleUrl(String(it?.url || ""))) continue;
+    if (mapLangCode(code) === "ar") continue;
+    if (!byLang.has(code)) byLang.set(code, it);
+  }
+  for (const code of MT_SOURCE_ORDER) {
+    const sub = byLang.get(code);
+    if (sub) return { sub, code };
+  }
+  const first = byLang.entries().next().value as [string, RawSub] | undefined;
+  return first ? { sub: first[1], code: first[0] } : null;
+}
+
+interface Cue { head: string; lines: string[] }
+
+/** Parse WebVTT into cues. Text lines keep their order; timing/header lines stay in `head`. */
+export function parseVttCues(vtt: string): { header: string; cues: Cue[] } {
+  const norm = vtt.replace(/\r\n?/g, "\n").trim();
+  const blocks = norm.split(/\n{2,}/);
+  const header = blocks[0] && /^WEBVTT/i.test(blocks[0]) ? blocks.shift()! : "WEBVTT";
+  const cues: Cue[] = [];
+  for (const b of blocks) {
+    const ls = b.split("\n");
+    const ti = ls.findIndex((l) => l.includes("-->"));
+    if (ti < 0) continue; // NOTE / STYLE blocks are dropped
+    cues.push({ head: ls.slice(0, ti + 1).join("\n"), lines: ls.slice(ti + 1) });
+  }
+  return { header, cues };
+}
+
+function cleanSubLine(line: string): string {
+  return line
+    .replace(/\{\\[^}]*\}/g, "") // ASS overrides
+    .replace(/<[^>]+>/g, "") // html tags
+    .replace(/&nbsp;/g, " ")
+    .replace(/♪/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function gtxBatch(lines: string[]): Promise<string[] | null> {
+  const body = new URLSearchParams({ q: lines.join("\n") });
+  const res = await fetch(
+    "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t",
+    {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+      body,
+      signal: AbortSignal.timeout(12000),
+    },
+  );
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => null)) as unknown[] | null;
+  const segs = Array.isArray(data) ? (data[0] as unknown[]) : null;
+  if (!Array.isArray(segs)) return null;
+  const joined = segs.map((x) => (Array.isArray(x) ? String(x[0] ?? "") : "")).join("");
+  const out = joined.replace(/\n$/, "").split("\n");
+  return out.length === lines.length ? out : null;
+}
+
+/** Translate lines to Arabic; if Google merges/splits lines, retry that batch in halves. */
+async function translateLines(lines: string[], depth = 0): Promise<string[]> {
+  if (!lines.length) return [];
+  let out: string[] | null = null;
+  try {
+    out = await gtxBatch(lines);
+  } catch {
+    out = null;
+  }
+  if (out) return out;
+  if (lines.length === 1 || depth > 6) {
+    // last resort: one attempt for a single line, else keep original text
+    if (lines.length === 1) {
+      try {
+        const one = await gtxBatch([lines[0].replace(/\n/g, " ")]);
+        if (one) return one;
+      } catch {
+        /* keep original */
+      }
+    }
+    return lines;
+  }
+  const mid = Math.ceil(lines.length / 2);
+  const a = await translateLines(lines.slice(0, mid), depth + 1);
+  const b = await translateLines(lines.slice(mid), depth + 1);
+  return [...a, ...b];
+}
+
+/** Machine-translate a WebVTT file to Arabic. Returns null if too large or translation failed badly. */
+export async function translateVttToArabic(vtt: string): Promise<string | null> {
+  const { header, cues } = parseVttCues(vtt);
+  const flat: string[] = [];
+  const index: Array<[number, number]> = [];
+  let total = 0;
+  cues.forEach((c, ci) =>
+    c.lines.forEach((l, li) => {
+      const t = cleanSubLine(l);
+      if (!t) return;
+      flat.push(t);
+      index.push([ci, li]);
+      total += t.length;
+    }),
+  );
+  if (!flat.length || total > MT_MAX_CUES_CHARS) return null;
+
+  const batches: string[][] = [];
+  let cur: string[] = [];
+  let curLen = 0;
+  for (const t of flat) {
+    if (curLen + t.length > MT_BATCH_CHARS && cur.length) {
+      batches.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(t);
+    curLen += t.length + 1;
+  }
+  if (cur.length) batches.push(cur);
+
+  const results: string[][] = new Array(batches.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(MT_CONCURRENCY, batches.length) }, async () => {
+      while (next < batches.length) {
+        const i = next++;
+        results[i] = await translateLines(batches[i]);
+      }
+    }),
+  );
+  const translated = results.flat();
+  let ok = 0;
+  const outLines = cues.map((c) => c.lines.map(() => ""));
+  index.forEach(([ci, li], k) => {
+    const tr = (translated[k] || "").trim();
+    if (tr && tr !== flat[k]) ok++;
+    outLines[ci][li] = tr || flat[k];
+  });
+  if (ok < flat.length * 0.5) return null; // translation mostly failed
+  const parts = [header, ""];
+  cues.forEach((c, ci) => {
+    const text = outLines[ci].filter((l) => l !== "");
+    if (!text.length) return;
+    // U+202B/U+202C is not needed: WebVTT bidi handles Arabic; keep text clean.
+    parts.push(c.head + "\n" + text.join("\n"), "");
+  });
+  return parts.join("\n");
+}
+
 async function fetchSafeSubtitleResponse(initialUrl: URL): Promise<Response | "forbidden" | null> {
   let current: URL = initialUrl;
   for (let hop = 0; hop <= 2; hop++) {
@@ -168,7 +342,19 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
       if (buf.byteLength > MAX_SUB_BYTES) {
         return jsonResp({ ok: false, error: "subtitle_too_large" }, 413);
       }
-      const vtt = srtToVtt(decodeSubtitleBytes(buf));
+      let vtt = srtToVtt(decodeSubtitleBytes(buf));
+      if ((url.searchParams.get("tr") || "") === "ar") {
+        const key = `subtr:v1:ar:${safeUrl.pathname}${safeUrl.search}`;
+        const cachedVtt = await edgeGet(key, env.CACHE);
+        if (cachedVtt) {
+          vtt = cachedVtt;
+        } else {
+          const tr = await translateVttToArabic(vtt);
+          if (!tr) return jsonResp({ ok: false, error: "translation_failed" }, 502);
+          vtt = tr;
+          await edgePut(key, vtt, MT_CACHE_TTL, env.CACHE);
+        }
+      }
       return new Response(vtt, {
         status: 200,
         headers: {
@@ -192,7 +378,7 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
   const s = type === "tv" && Number.isInteger(sNum) && sNum > 0 ? sNum : 1;
   const e = type === "tv" && Number.isInteger(eNum) && eNum > 0 ? eNum : 1;
 
-  const cacheKey = type === "tv" ? `subidx:v1:tv:${id}:${s}:${e}` : `subidx:v1:movie:${id}`;
+  const cacheKey = type === "tv" ? `subidx:v2:tv:${id}:${s}:${e}` : `subidx:v2:movie:${id}`;
   try {
     const cached = await edgeGet(cacheKey, env.CACHE);
     if (cached) {
@@ -217,42 +403,62 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
 
   const publicBase = env.PUBLIC_BASE || url.origin;
   const tracks: SubtitleTrackItem[] = [];
+  let upstreamOk = false;
   try {
     const res = await fetch(stremioUrl, { signal: AbortSignal.timeout(8000) });
     if (res.ok) {
-      const data = (await res.json().catch(() => null)) as {
-        subtitles?: Array<{ id?: string; lang?: string; url?: string }>;
-      } | null;
-      const ar: SubtitleTrackItem[] = [];
-      const en: SubtitleTrackItem[] = [];
-      for (const item of data?.subtitles || []) {
-        const lc = mapLangCode(String(item?.lang || ""));
-        const safeSub = isAllowedSubtitleUrl(String(item?.url || ""));
-        if (!lc || !safeSub) continue;
-        const bucket = lc === "ar" ? ar : en;
-        if (bucket.length >= 3) continue;
-        const idx = bucket.length + 1;
-        bucket.push({
-          id: String(item.id || `${lc}-${idx}`),
-          lang: lc,
-          langCode: lc,
-          label: lc === "ar" ? `العربية (${idx})` : `English (${idx})`,
-          proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}`,
-        });
-        if (ar.length >= 3 && en.length >= 3) break;
+      const data = (await res.json().catch(() => null)) as { subtitles?: RawSub[] } | null;
+      if (data && Array.isArray(data.subtitles)) {
+        upstreamOk = true;
+        const ar: SubtitleTrackItem[] = [];
+        const en: SubtitleTrackItem[] = [];
+        for (const item of data.subtitles) {
+          const lc = mapLangCode(String(item?.lang || ""));
+          const safeSub = isAllowedSubtitleUrl(String(item?.url || ""));
+          if (!lc || !safeSub) continue;
+          const bucket = lc === "ar" ? ar : en;
+          if (bucket.length >= 3) continue;
+          const idx = bucket.length + 1;
+          bucket.push({
+            id: String(item.id || `${lc}-${idx}`),
+            lang: lc,
+            langCode: lc,
+            label: lc === "ar" ? `العربية (${idx})` : `English (${idx})`,
+            proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}`,
+          });
+        }
+        // No Arabic file anywhere: offer an automatic Arabic translation of the
+        // best available language (English first, then any other language).
+        if (!ar.length) {
+          const pick = pickMtSource(data.subtitles);
+          if (pick) {
+            const safeSub = isAllowedSubtitleUrl(String(pick.sub.url))!;
+            const name = LANG_NAMES_AR[pick.code] || pick.code.toUpperCase();
+            ar.push({
+              id: `mt-ar-${pick.code}-${pick.sub.id || "1"}`,
+              lang: "ar",
+              langCode: "ar",
+              label: `العربية (ترجمة آلية من ${name})`,
+              proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}&tr=ar`,
+              machine: true,
+            });
+          }
+        }
+        tracks.push(...ar, ...en);
       }
-      tracks.push(...ar, ...en);
     }
   } catch {
     /* fall through with empty tracks */
   }
 
   const payload = { imdbId, tracks };
+  // Never pin an upstream failure for hours; only a real answer gets the long TTL.
   try {
-    await edgePut(cacheKey, JSON.stringify(payload), SUBTITLE_INDEX_TTL, env.CACHE);
+    await edgePut(cacheKey, JSON.stringify(payload), upstreamOk ? SUBTITLE_INDEX_TTL : 60, env.CACHE);
   } catch {
     /* ignore KV failure */
   }
 
+  if (!upstreamOk) return jsonResp({ ok: true, ...payload }, 200, 0);
   return jsonResp({ ok: true, ...payload }, 200, 1800);
 }
