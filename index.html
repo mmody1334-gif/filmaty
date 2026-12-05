@@ -4479,7 +4479,7 @@
         const res = await fetch(tr.proxyUrl);
         if (!res.ok) return;
         const vtt = await res.text();
-        if (mediaKey !== currentSubMediaKey()) return; // user moved on
+        if (mediaKey !== currentSubMediaKey() || readSubLangPref() === 'off') return; // user moved on
         renderActiveVttTrack(vtt, tr.label);
       } catch {}
     }
