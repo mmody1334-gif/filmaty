@@ -3,7 +3,7 @@ name: Build Native APK
 on:
   push:
     branches: [native]
-    paths: ["native-bundle/**", ".github/workflows/native-apk.yml"]
+    paths: ["android-native/**", "native-changelog.txt", ".github/workflows/native-apk.yml"]
   workflow_dispatch:
 
 permissions:
@@ -23,13 +23,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-
-      - name: Unpack sources
-        run: |
-          rm -rf android-native
-          mkdir -p android-native
-          base64 -d native-bundle/bundle.b64 | tar xz -C android-native --strip-components=1
-          ls android-native
 
       - name: Restore signing key
         env:
@@ -59,9 +52,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "native-v1.${{ github.run_number }}" filmaty-native.apk --prerelease --title "فيلماتي Native n1.${{ github.run_number }}" --notes "النسخة النيتف من فيلماتي." --latest=false
+          printf 'أحدث نسخة نيتف: n1.%s\n' "${{ github.run_number }}" > notes.txt
+          cat native-changelog.txt >> notes.txt
+          gh release create "native-v1.${{ github.run_number }}" filmaty-native.apk --prerelease --title "فيلماتي Native n1.${{ github.run_number }}" --notes-file notes.txt --latest=false
           gh release delete native-latest --cleanup-tag -y || true
-          gh release create native-latest filmaty-native.apk --prerelease --title "فيلماتي Native (الأحدث)" --notes "أحدث نسخة نيتف: n1.${{ github.run_number }}" --latest=false
+          gh release create native-latest filmaty-native.apk --prerelease --title "فيلماتي Native (الأحدث)" --notes-file notes.txt --latest=false
 
       - name: Commit unpacked sources
         run: |
