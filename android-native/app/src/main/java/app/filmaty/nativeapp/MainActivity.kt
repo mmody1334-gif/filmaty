@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FilmatyApp() {
     val ctx = LocalContext.current
+    UpdatePrompt()
     var ready by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         Session.init(ctx)
@@ -251,6 +252,7 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
                     Spacer(Modifier.height(10.dp))
                 }
             }
+            item(key = "alerts") { AlertsBanner(onOpen) }
             if (Profile.progress.isNotEmpty()) item(key = "continue") { PosterRow("كمّل مشاهدة", Profile.progress, onOpen) }
             if (Profile.myList.isNotEmpty()) item(key = "mylist") { PosterRow("قائمتي", Profile.myList, onOpen) }
             for ((title, list) in d.rows) item(key = title) { PosterRow(title, list, onOpen) }
@@ -402,7 +404,11 @@ fun DetailsScreen(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
-    val servers = remember(item.id, season, episode) { embedServers(item.type, item.id, season, episode) }
+    val baseServers = remember(item.id, season, episode) { embedServers(item.type, item.id, season, episode) }
+    var pen by remember { mutableStateOf<Map<String, Int>?>(null) }
+    LaunchedEffect(Unit) { pen = ServerHealth.penalties() }
+    val servers = remember(baseServers, pen) { ServerHealth.rank(baseServers, pen ?: emptyMap()) }
+    val scope = rememberCoroutineScope()
     var sel by remember { mutableStateOf(0) }
     val ctx = LocalContext.current
     var customView by remember { mutableStateOf<View?>(null) }
@@ -425,7 +431,7 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
             )
         }
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-            key(sel, servers) {
+            if (pen != null) key(sel, servers) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { c ->
@@ -491,5 +497,17 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
             style = t(13, FontWeight.Normal, Mute),
             modifier = Modifier.padding(horizontal = 18.dp),
         )
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier.padding(horizontal = 18.dp).clip(RoundedCornerShape(14.dp)).background(Ink3)
+                .clickable {
+                    val name = servers[sel].name
+                    scope.launch {
+                        val ok = ServerHealth.report(name)
+                        toast(ctx, if (ok) "شكراً، اتسجل البلاغ عن $name." else "تعذر إرسال البلاغ، جرب تاني.")
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) { Text("🚩 السيرفر ده مش شغال", style = t(14)) }
     }
 }
