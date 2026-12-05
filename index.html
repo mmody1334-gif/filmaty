@@ -5996,5 +5996,66 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
  hero.addEventListener('touchcancel',function(){ x0=null; reset(); },{passive:true});
 })();
 </script>
+<style>
+#fmCl{position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center;padding:14px;background:rgba(0,0,0,.78);backdrop-filter:blur(4px)}
+#fmCl.on{display:flex}
+#fmCl .fmcl-box{width:100%;max-width:460px;max-height:92vh;overflow:auto;background:#15110d;border:1px solid rgba(240,163,43,.35);border-radius:22px;padding:20px 18px;color:#f3e9d8;direction:rtl;font-family:Tajawal,system-ui,sans-serif}
+#fmCl h2{margin:0 0 4px;font-size:22px;font-weight:900;color:#f0a32b}
+#fmCl h3{margin:14px 0 6px;font-size:15px;font-weight:800;color:#ffc66b}
+#fmCl ul{margin:0;padding:0 18px 0 0;font-size:14px;line-height:1.8;color:#e6dcc9}
+#fmCl .fmcl-btn{display:block;text-align:center;margin-top:16px;padding:13px;border-radius:14px;background:#f0a32b;color:#1b1206;font-weight:900;font-size:16px;text-decoration:none}
+#fmCl .fmcl-close{display:block;width:100%;margin-top:8px;padding:10px;border-radius:14px;background:transparent;border:1px solid rgba(243,233,216,.2);color:#a99f8e;font-weight:700;font-size:14px;cursor:pointer}
+#fmCl .fmcl-pic{display:block;margin:14px auto 0;width:150px;height:auto}
+#fmCl .fmcl-note{font-size:11px;color:#a99f8e;text-align:center;margin-top:6px}
+</style>
+<div id="fmCl" role="dialog" aria-modal="true" aria-label="جديد في فيلماتي"><div class="fmcl-box">
+<h2>🆕 جديد في فيلماتي</h2>
+<div style="font-size:12px;color:#a99f8e">آخر التحديثات على الموقع وعلى تطبيق الأندرويد</div>
+<h3>على الموقع</h3>
+<ul>
+<li>ترجمة عربية آلية للأفلام والمسلسلات اللي ملهاش ترجمة عربية جاهزة</li>
+<li>تحكم في لون وحجم وتأخير الترجمة</li>
+<li>زرار "السيرفر ده مش شغال": السيرفرات الواقفة بتنزل لآخر القايمة</li>
+<li>تنبيهات حلقات جديدة للمسلسلات اللي في قائمتك</li>
+</ul>
+<h3>في تطبيق الأندرويد (Native)</h3>
+<ul>
+<li>نافذة تحديث جوه التطبيق بتعرض اللي اتغير</li>
+<li>زرار الإبلاغ عن السيرفر اللي مش شغال</li>
+<li>تنبيهات الحلقات الجديدة على الشاشة الرئيسية</li>
+</ul>
+<a class="fmcl-btn" href="https://github.com/mmody1334-gif/filmaty/releases/download/native-latest/filmaty-native.apk" download>⬇ حمّل تطبيق الأندرويد (APK)</a>
+<svg class="fmcl-pic" viewBox="0 0 160 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="شكل تطبيق فيلماتي على الموبايل">
+<rect x="2" y="2" width="156" height="296" rx="24" fill="#0c0a08" stroke="#f0a32b" stroke-width="3"/>
+<text x="144" y="34" text-anchor="end" font-size="16" font-weight="800" fill="#f0a32b" font-family="Tajawal,sans-serif">فيلماتي</text>
+<defs><linearGradient id="fmclg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2a14"/><stop offset="1" stop-color="#15110d"/></linearGradient></defs>
+<rect x="14" y="46" width="132" height="116" rx="14" fill="url(#fmclg)"/>
+<rect x="90" y="128" width="46" height="22" rx="11" fill="#f0a32b"/>
+<rect x="24" y="110" width="70" height="6" rx="3" fill="#f3e9d8" opacity=".8"/>
+<rect x="24" y="122" width="48" height="5" rx="2.5" fill="#a99f8e"/>
+<text x="144" y="182" text-anchor="end" font-size="9" font-weight="700" fill="#f3e9d8" font-family="Tajawal,sans-serif">🔔 حلقات جديدة من قائمتك</text>
+<rect x="64" y="188" width="80" height="26" rx="8" fill="#1f1a14"/><rect x="14" y="188" width="44" height="26" rx="8" fill="#1f1a14"/>
+<text x="144" y="232" text-anchor="end" font-size="9" font-weight="700" fill="#f3e9d8" font-family="Tajawal,sans-serif">أفلام رائجة</text>
+<rect x="104" y="238" width="40" height="34" rx="6" fill="#2a2218"/><rect x="58" y="238" width="40" height="34" rx="6" fill="#2a2218"/><rect x="12" y="238" width="40" height="34" rx="6" fill="#2a2218"/>
+<circle cx="34" cy="287" r="3" fill="#a99f8e"/><circle cx="68" cy="287" r="3" fill="#a99f8e"/><circle cx="102" cy="287" r="3" fill="#a99f8e"/><circle cx="136" cy="287" r="3" fill="#f0a32b"/>
+</svg>
+<div class="fmcl-note">رسم توضيحي لشكل التطبيق</div>
+<button type="button" class="fmcl-close" id="fmClClose">كمّل للموقع</button>
+</div></div>
+<script>
+(function(){
+ try{
+  if(/FilmatyApp\//.test(navigator.userAgent)) return;
+  var K='filmaty:changelog:2026-12-05';
+  if(localStorage.getItem(K)) return;
+  var box=document.getElementById('fmCl'); if(!box) return;
+  function close(){ box.classList.remove('on'); try{ localStorage.setItem(K,'1'); }catch(e){} }
+  document.getElementById('fmClClose').addEventListener('click',close);
+  box.addEventListener('click',function(e){ if(e.target===box) close(); });
+  box.querySelector('.fmcl-btn').addEventListener('click',function(){ try{ localStorage.setItem(K,'1'); }catch(e){} });
+  box.classList.add('on');
+ }catch(e){}
+})();
+</script>
 </body>
 </html>
