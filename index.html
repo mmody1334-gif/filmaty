@@ -103,6 +103,10 @@
     .sub-sz-sm video::cue { font-size: 0.9rem; background: rgba(0,0,0,0.72); color: #ffffff; }
     .sub-sz-md video::cue { font-size: 1.15rem; background: rgba(0,0,0,0.75); color: #ffffff; }
     .sub-sz-lg video::cue { font-size: 1.45rem; background: rgba(0,0,0,0.82); color: #fde047; }
+    .sub-col-white video::cue { color: #ffffff; }
+    .sub-col-yellow video::cue { color: #fde047; }
+    .sub-col-green video::cue { color: #86efac; }
+    .sub-col-cyan video::cue { color: #67e8f9; }
     #hoverPreviewLayer { position: fixed; z-index: 45; width: 320px; border-radius: 12px; overflow: hidden; background: #16161c; border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 24px 50px rgba(0,0,0,0.85); pointer-events: auto; }
   
     /* ===== Filmati "Sahra" redesign: noir cinema, saffron, editorial type ===== */
@@ -687,11 +691,23 @@
                   </div>
                 </div>
                 <div class="flex items-center justify-between gap-2">
+                  <span class="text-neutral-400">اللون:</span>
+                  <div class="flex gap-1">
+                    <button type="button" data-sub-col="white" aria-label="أبيض" class="sub-col-opt min-h-[34px] min-w-[34px] px-2 rounded border border-neutral-700 bg-[#232323] cursor-pointer" style="color:#ffffff">أ</button>
+                    <button type="button" data-sub-col="yellow" aria-label="أصفر" class="sub-col-opt min-h-[34px] min-w-[34px] px-2 rounded border border-neutral-700 bg-[#232323] cursor-pointer" style="color:#fde047">أ</button>
+                    <button type="button" data-sub-col="green" aria-label="أخضر" class="sub-col-opt min-h-[34px] min-w-[34px] px-2 rounded border border-neutral-700 bg-[#232323] cursor-pointer" style="color:#86efac">أ</button>
+                    <button type="button" data-sub-col="cyan" aria-label="سماوي" class="sub-col-opt min-h-[34px] min-w-[34px] px-2 rounded border border-neutral-700 bg-[#232323] cursor-pointer" style="color:#67e8f9">أ</button>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2">
                   <span class="text-neutral-400">التوقيت:</span>
                   <div class="flex items-center gap-1">
+                    <button type="button" data-sub-sync="-2" class="sub-sync-btn min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">-2ث</button>
                     <button type="button" data-sub-sync="-0.5" class="sub-sync-btn min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">-0.5ث</button>
                     <span id="subOffsetVal" dir="ltr" class="min-w-[42px] text-center text-amber-300">0.0s</span>
                     <button type="button" data-sub-sync="0.5" class="sub-sync-btn min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">+0.5ث</button>
+                    <button type="button" data-sub-sync="2" class="sub-sync-btn min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">+2ث</button>
+                    <button type="button" id="subSyncReset" class="min-h-[34px] px-2 rounded border border-neutral-700 bg-[#232323] text-neutral-200 cursor-pointer">صفر</button>
                   </div>
                 </div>
                 <button id="btnUploadSub" type="button" class="w-full min-h-[40px] px-3 py-1.5 rounded-md bg-[#232323] border border-neutral-700 hover:border-white text-neutral-200 cursor-pointer">📁 تحميل ملف ترجمة (.srt / .vtt)</button>
@@ -801,6 +817,7 @@
             <button id="btnShareMedia" type="button" class="flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] font-bold text-xs flex items-center justify-center gap-1.5 hover:border-white transition">🔗 مشاركة</button>
             <button id="btnTrailer" type="button" class="hidden flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] font-bold text-xs flex items-center justify-center gap-1.5 hover:border-white transition">🎬 مشاهدة التريلر</button>
             <button id="btnOpenInBot" type="button" class="flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] font-bold text-xs flex items-center justify-center gap-1.5 hover:border-white transition">🚀 إرسال للتليجرام</button>
+            <button id="btnServerDead" type="button" class="flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] font-bold text-xs flex items-center justify-center gap-1.5 hover:border-red-500 transition">🚫 السيرفر ده مش شغال</button>
             <button id="btnReport" type="button" class="flex-1 min-w-[130px] min-h-[44px] px-3 py-2 rounded-md bg-[#232323] text-neutral-200 border border-[#737373] font-bold text-xs flex items-center justify-center gap-1.5 hover:border-amber-500 transition">⚠️ بلّغ عن مشكلة</button>
           </div>
           <div id="reportPicker" class="hidden space-y-2 pt-1">
@@ -1971,7 +1988,7 @@
     async function loadMyListEpisodeAlerts() {
       const wrap = document.getElementById('myListAlertsWrap');
       if (!wrap) return;
-      const tvShows = getMyListItems().filter((i) => i.type === 'tv').slice(0, 6);
+      const tvShows = getMyListItems().filter((i) => i.type === 'tv').slice(0, 20);
       if (!tvShows.length) { wrap.innerHTML = ''; return; }
       const CACHE_K = 'filmaty:mylist-alerts:v1';
       let cachedMap = {};
@@ -2012,7 +2029,14 @@
           alerts.push({ id: s.id, title: info.title || s.title, poster: info.poster_path ? `${IMG_BASE}${info.poster_path}` : s.poster, s: next.season_number || 1, e: next.episode_number || 1, airDate: next.air_date, kindLabel: 'تُعرض قريباً' });
         }
       }
+      // Drop episodes he already watched or started, so the banner only shows what is new to him.
+      for (let i = alerts.length - 1; i >= 0; i--) {
+        const a = alerts[i];
+        if (a.kindLabel === 'حلقة جديدة' && (isWatched('tv', a.id, a.s, a.e) || getProgress('tv', a.id, a.s, a.e))) alerts.splice(i, 1);
+      }
       if (!alerts.length) { wrap.innerHTML = ''; return; }
+      const freshCount = alerts.filter((a) => a.kindLabel === 'حلقة جديدة').length;
+      if (freshCount && !window.__epToastShown) { window.__epToastShown = true; showToast(`🔔 ${freshCount} حلقة جديدة من قائمتك`); }
       wrap.innerHTML = `
         <section class="p-3 sm:p-4 rounded-xl bg-[#16161c] border border-[#e50914]/40 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
@@ -3566,7 +3590,10 @@
     let activeSubBlobUrl = '';
     let activeSubRawVtt = '';
     let subOffsetSeconds = 0;
-    let subFontSize = 'md';
+    const SUB_SIZE_KEY = 'filmaty:subSize';
+    const SUB_COLOR_KEY = 'filmaty:subColor';
+    let subFontSize = (() => { try { const v = localStorage.getItem(SUB_SIZE_KEY); return ['sm', 'md', 'lg'].includes(v) ? v : 'md'; } catch (e) { return 'md'; } })();
+    let subFontColor = (() => { try { const v = localStorage.getItem(SUB_COLOR_KEY); return ['white', 'yellow', 'green', 'cyan'].includes(v) ? v : ''; } catch (e) { return ''; } })();
 
     function readPrefServerMap() {
       try { return JSON.parse(localStorage.getItem(PREF_SERVER_KEY) || '{}'); } catch (e) { return {}; }
@@ -4360,6 +4387,12 @@
     function applySubFontClass() {
       playerContainer.classList.remove('sub-sz-sm', 'sub-sz-md', 'sub-sz-lg');
       playerContainer.classList.add(`sub-sz-${subFontSize}`);
+      playerContainer.classList.remove('sub-col-white', 'sub-col-yellow', 'sub-col-green', 'sub-col-cyan');
+      if (subFontColor) playerContainer.classList.add(`sub-col-${subFontColor}`);
+      document.querySelectorAll('.sub-col-opt').forEach((b) => {
+        const on = b.dataset.subCol === subFontColor;
+        b.className = `sub-col-opt min-h-[34px] min-w-[34px] px-2 rounded border cursor-pointer ${on ? 'border-[#e50914] bg-[#3a1216]' : 'border-neutral-700 bg-[#232323]'}`;
+      });
       document.querySelectorAll('.sub-sz-opt').forEach((b) => {
         const on = b.dataset.subSz === subFontSize;
         b.className = `sub-sz-opt min-h-[34px] px-2.5 rounded border cursor-pointer ${on ? 'border-[#e50914] bg-[#e50914] text-white' : 'border-neutral-700 bg-[#232323] text-neutral-200'}`;
@@ -4498,8 +4531,22 @@
     document.querySelectorAll('.sub-sz-opt').forEach((btn) => {
       btn.addEventListener('click', () => {
         subFontSize = btn.dataset.subSz || 'md';
+        try { localStorage.setItem(SUB_SIZE_KEY, subFontSize); } catch (e) {}
         applySubFontClass();
       });
+    });
+    document.querySelectorAll('.sub-col-opt').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        subFontColor = btn.dataset.subCol || '';
+        try { localStorage.setItem(SUB_COLOR_KEY, subFontColor); } catch (e) {}
+        applySubFontClass();
+      });
+    });
+    document.getElementById('subSyncReset')?.addEventListener('click', () => {
+      subOffsetSeconds = 0;
+      const el = document.getElementById('subOffsetVal');
+      if (el) el.innerText = '0.0s';
+      if (activeSubRawVtt) renderActiveVttTrack(activeSubRawVtt);
     });
     document.querySelectorAll('.sub-sync-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4645,6 +4692,36 @@
         videoNative.muted = !videoNative.muted;
       }
     });
+    // Viewer says the current server is dead: remember it for everyone (the
+    // server list is re-ranked on the next play) and jump to the next server.
+    let serverPenaltyCache = { at: 0, map: null };
+    async function fetchServerPenalties() {
+      if (serverPenaltyCache.map && Date.now() - serverPenaltyCache.at < 5 * 60_000) return serverPenaltyCache.map;
+      try {
+        const res = await fetch(`${API_BASE}/api/server-penalties`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) return null;
+        const data = await res.json();
+        const map = data && data.ok && data.penalties ? data.penalties : null;
+        if (map) serverPenaltyCache = { at: Date.now(), map };
+        return map;
+      } catch (e) { return null; }
+    }
+    function rankServersByReports(list, penalties) {
+      if (!penalties || !Array.isArray(list)) return list;
+      const bad = (srv) => (penalties[srv && srv.name] || 0) >= 3;
+      const part = (arr) => arr.filter((x) => !bad(x)).concat(arr.filter(bad));
+      return part(list.filter((x) => !x.ads)).concat(part(list.filter((x) => x.ads)));
+    }
+    document.getElementById('btnServerDead')?.addEventListener('click', async () => {
+      const srv = selectedServer();
+      if (!srv || !srv.name) { showToast('اختار سيرفر الأول'); return; }
+      try {
+        await fetch(`${API_BASE}/api/server-report`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: srv.name }) });
+      } catch (e) {}
+      serverPenaltyCache = { at: 0, map: null };
+      showToast('🙏 تم الإبلاغ عن السيرفر، شكراً');
+      if (currentServers && currentServers.length > 1) skipToNextServer('🚫 السيرفر ده مش شغال');
+    });
     document.getElementById('btnReport').addEventListener('click', () => {
       document.getElementById('reportPicker').classList.toggle('hidden');
     });
@@ -4693,6 +4770,7 @@
         ? resolved.servers
         : buildClientEmbedFallbacks(type, currentItem.id, s || 1, e || 1);
       currentServers = currentServers.concat(buildAdServers(type, currentItem.id, s || 1, e || 1));
+      currentServers = rankServersByReports(currentServers, await fetchServerPenalties());
       resetServerWatchdogState();
       const prefSrvName = readPrefServerMap()[type];
       if (prefSrvName && currentServers.length > 1) {
