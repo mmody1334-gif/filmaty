@@ -168,7 +168,7 @@ test("GET /api/resolve returns servers (native multi-quality + embedwave) and be
     assert.ok(payload);
     assert.ok(payload!.u.includes("1080p"));
 
-    assert.equal(body.servers.length, 5);
+    assert.equal(body.servers.length, 3);
     assert.equal(body.servers[0].qualities.length, 3);
     for (const q of body.servers[0].qualities) {
       assert.ok(q.stream.startsWith(`${BASE}/stream?t=`));
@@ -201,7 +201,7 @@ test("embed fallback list excludes providers that refuse the sandbox", () => {
     const servers = buildEmbedServers(type, 157336, 1, 1);
     assert.deepEqual(
       servers.map((s) => s.name),
-      ["vidzee", "vidsrc-pk", "vidsrc-pm", "moviesapi"],
+      ["vidzee", "vidsrc-pk"],
     );
     for (const server of servers) {
       const host = new URL(server.qualities[0].stream).host;
@@ -229,12 +229,12 @@ test("no validated native stream: ok:false returns embedwave and backup embed se
     assert.equal(res.status, 404);
     const body = (await res.json()) as any;
     assert.equal(body.ok, false);
-    assert.equal(body.servers.length, 4);
+    assert.equal(body.servers.length, 2);
     assert.equal(body.servers[0].name, "vidzee");
     assert.equal(body.servers[0].qualities[0].stream, "https://player.vidzee.wtf/embed/movie/157336");
     assert.deepEqual(
       body.servers.map((s: any) => s.name),
-      ["vidzee", "vidsrc-pk", "vidsrc-pm", "moviesapi"],
+      ["vidzee", "vidsrc-pk"],
     );
   } finally {
     restore();
