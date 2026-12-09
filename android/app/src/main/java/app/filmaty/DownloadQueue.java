@@ -1,10 +1,13 @@
 package app.filmaty;
 
+import android.Manifest;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.webkit.CookieManager;
 
@@ -158,7 +161,7 @@ final class DownloadQueue {
 
     /** Number of downloads currently running (for the floating badge). */
     static synchronized int runningCount(Context ctx) {
-        sync(ctx);
+        if (sync(ctx)) pump(ctx);
         JSONArray arr = read(ctx);
         int n = 0;
         for (int i = 0; i < arr.length(); i++) {
@@ -181,7 +184,7 @@ final class DownloadQueue {
 
     /** Newest-first snapshot of the queue for the downloads screen. */
     static synchronized List<Row> rows(Context ctx) {
-        sync(ctx);
+        if (sync(ctx)) pump(ctx);
         JSONArray arr = read(ctx);
         List<Row> out = new ArrayList<>();
         DownloadManager dm = dm(ctx);
@@ -257,9 +260,10 @@ final class DownloadQueue {
     }
 
     /** Reconcile stored "active" items with DownloadManager's truth. */
-    private static void sync(Context ctx) {
+    private static boolean sync(Context ctx) {
         JSONArray arr = read(ctx);
         boolean changed = false;
+        boolean freedSlot = false;
         DownloadManager dm = dm(ctx);
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
@@ -268,6 +272,7 @@ final class DownloadQueue {
             if (dmId == -1 || dm == null) {
                 put(o, "state", CANCELLED);
                 changed = true;
+                freedSlot = true;
                 continue;
             }
             Cursor c = null;
@@ -277,30 +282,45 @@ final class DownloadQueue {
                     // Removed from the system downloads UI.
                     put(o, "state", CANCELLED);
                     changed = true;
+                    freedSlot = true;
                 } else {
                     int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                     if (st == DownloadManager.STATUS_SUCCESSFUL) {
                         put(o, "state", DONE);
                         changed = true;
+                        freedSlot = true;
                     } else if (st == DownloadManager.STATUS_FAILED) {
                         put(o, "state", FAILED);
                         changed = true;
+                        freedSlot = true;
                     }
                 }
             } catch (Exception e) {
                 put(o, "state", FAILED);
                 changed = true;
+                freedSlot = true;
             } finally {
                 if (c != null) c.close();
             }
         }
         if (changed) write(ctx, arr);
+        return freedSlot;
+    }
+
+    static String sanitizeFileName(String raw) {
+        String s = raw == null ? "" : raw.replaceAll("[\\x00-\\x1F\\x7F/\\\\:*?\"<>|]+", "_");
+        s = s.replace("..", "_").trim();
+        if (s.isEmpty() || ".".equals(s)) return "filmaty_download.mp4";
+        return s.length() > 120 ? s.substring(0, 120) : s;
     }
 
     private static long enqueueInDm(Context ctx, JSONObject o) {
         try {
-            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(o.optString("url")));
-            String name = o.optString("name");
+            String rawUrl = o.optString("url");
+            Uri uri = Uri.parse(rawUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return -1;
+            DownloadManager.Request r = new DownloadManager.Request(uri);
+            String name = sanitizeFileName(o.optString("name"));
             String mime = o.optString("mime");
             String ua = o.optString("ua");
             String referer = o.optString("referer");
@@ -308,12 +328,18 @@ final class DownloadQueue {
             r.setDescription("فيلماتي");
             if (!mime.isEmpty()) r.setMimeType(mime);
             if (!ua.isEmpty()) r.addRequestHeader("User-Agent", ua);
-            String cookies = CookieManager.getInstance().getCookie(o.optString("url"));
+            String cookies = CookieManager.getInstance().getCookie(rawUrl);
             if (cookies != null) r.addRequestHeader("Cookie", cookies);
             if (!referer.isEmpty()) r.addRequestHeader("Referer", referer);
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-            return dm(ctx).enqueue(r);
+            if (Build.VERSION.SDK_INT <= 28
+                    && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                r.setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, name);
+            } else {
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            }
+            DownloadManager manager = dm(ctx);
+            return manager != null ? manager.enqueue(r) : -1;
         } catch (Exception e) {
             return -1;
         }

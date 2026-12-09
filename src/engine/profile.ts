@@ -251,11 +251,18 @@ export function mergeProfileData(
   incoming: ProfilePatch,
 ): UserProfileData {
   const now = Date.now();
+  const maxFuture = now + 60_000;
+  const clampTs = (t: number) => (t > maxFuture ? now : t);
   const inWatched = sanitizeWatchedMap(incoming.watched);
+  for (const k of Object.keys(inWatched)) inWatched[k] = clampTs(inWatched[k]);
   const inProgress = sanitizeProgressMap(incoming.progress);
+  for (const v of Object.values(inProgress)) v.updated = clampTs(v.updated);
   const inMyList = sanitizeMyListMap(incoming.myList);
+  for (const v of Object.values(inMyList)) v.added = clampTs(v.added);
   const inRemoved = sanitizeRemovedMyListMap(incoming.removedMyList);
+  for (const k of Object.keys(inRemoved)) inRemoved[k] = clampTs(inRemoved[k]);
   const inHistory = sanitizeHistoryList(incoming.history);
+  for (const v of inHistory) v.at = clampTs(v.at);
 
   const watchedMerged: Record<string, number> = { ...existing.watched };
   for (const [k, ts] of Object.entries(inWatched)) {
@@ -337,9 +344,13 @@ export function mergeProfileData(
 
   const avatar = sanitizeAvatar(incoming.avatar) || sanitizeAvatar(existing.avatar);
 
+  const incomingUpdated = Number(incoming.updatedAt);
+  const clampedIncomingUpdated =
+    Number.isFinite(incomingUpdated) && incomingUpdated > 0 ? Math.min(incomingUpdated, maxFuture) : 0;
+
   return {
     username: existing.username,
-    updatedAt: Math.max(existing.updatedAt || 0, Number(incoming.updatedAt) || 0, now),
+    updatedAt: Math.max(existing.updatedAt || 0, clampedIncomingUpdated, now),
     ...(avatar ? { avatar } : {}),
     progress: progressCapped,
     watched: watchedCapped,
@@ -459,17 +470,53 @@ export function isValidPin(raw: unknown): raw is string {
   return typeof raw === "string" && /^\d{4}$/.test(raw);
 }
 
-async function pinMac(env: Env, username: string, pin: string): Promise<string> {
+async function pinMacKey(env: Env, usages: ("sign" | "verify")[]): Promise<CryptoKey> {
+  const secret = String(env.SIGNING_SECRET || "");
+  if (!secret) throw new Error("Missing signing secret");
   const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
+  return crypto.subtle.importKey(
     "raw",
-    enc.encode(String(env.SIGNING_SECRET || "")),
+    enc.encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["sign"],
+    usages,
   );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`pin|${username}|${pin}`));
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function pinMac(env: Env, username: string, pin: string): Promise<string> {
+  const key = await pinMacKey(env, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`pin|${username}|${pin}`));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function verifyPinMac(env: Env, username: string, pin: string, storedHex: string): Promise<boolean> {
+  const storedBytes = hexToBytes(storedHex);
+  if (!storedBytes) return false;
+  const key = await pinMacKey(env, ["verify"]);
+  return crypto.subtle.verify(
+    "HMAC",
+    key,
+    storedBytes,
+    new TextEncoder().encode(`pin|${username}|${pin}`),
+  );
+}
+
+async function hashIpBucket(ip?: string): Promise<string> {
+  if (!ip || ip === "unknown") return "unknown";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
+  return [...new Uint8Array(digest)]
+    .slice(0, 6)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export async function profileHasPin(env: Env, username: string): Promise<boolean> {
@@ -480,9 +527,11 @@ export async function profileHasPin(env: Env, username: string): Promise<boolean
   }
 }
 
-export async function setProfilePin(env: Env, username: string, pin: string): Promise<void> {
+export async function setProfilePin(env: Env, username: string, pin: string, ip?: string): Promise<void> {
   await env.CACHE?.put(`${PIN_KEY_PREFIX}${username}`, await pinMac(env, username, pin));
   try {
+    const bucket = await hashIpBucket(ip);
+    await env.CACHE?.delete(`${PIN_FAIL_PREFIX}${username}:${bucket}`);
     await env.CACHE?.delete(`${PIN_FAIL_PREFIX}${username}`);
   } catch {
     /* ignore */
@@ -492,13 +541,19 @@ export async function setProfilePin(env: Env, username: string, pin: string): Pr
 export type PinCheck = "ok" | "no_pin" | "bad" | "too_many";
 
 /** Check a PIN against a protected profile (no_pin when the profile has none). */
-export async function checkProfilePin(env: Env, username: string, pin: unknown): Promise<PinCheck> {
+export async function checkProfilePin(
+  env: Env,
+  username: string,
+  pin: unknown,
+  ip?: string,
+): Promise<PinCheck> {
   const stored = await env.CACHE?.get(`${PIN_KEY_PREFIX}${username}`);
   if (!stored) return "no_pin";
-  const failKey = `${PIN_FAIL_PREFIX}${username}`;
+  const bucket = await hashIpBucket(ip);
+  const failKey = `${PIN_FAIL_PREFIX}${username}:${bucket}`;
   const fails = Number((await env.CACHE?.get(failKey)) || 0) || 0;
   if (fails >= PIN_MAX_FAILS) return "too_many";
-  if (isValidPin(pin) && (await pinMac(env, username, pin)) === stored) return "ok";
+  if (isValidPin(pin) && (await verifyPinMac(env, username, pin, stored))) return "ok";
   // Only wrong non-empty guesses count: a missing PIN is just a locked prompt.
   if (isValidPin(pin)) {
     try {

@@ -137,7 +137,7 @@ async function handleMessage(msg: any, bot: TelegramClient, store: AppStore, env
 
   // Authorization check if OWNER_IDS set
   const owners = parseOwnerIds(env.OWNER_IDS);
-  if (owners.size > 0 && userId && !owners.has(userId)) {
+  if (owners.size > 0 && (!userId || !owners.has(userId))) {
     await bot.sendMessage(chatId, "⛔️ هذا البوت مخصص للاستخدام الشخصي المصرح به فقط.");
     return;
   }
@@ -498,11 +498,11 @@ async function handleBotCode(
       : "");
   const statusMsg = await bot.sendMessage(
     chatId,
-    `⏳ <b>جاري إرسال الفيديو مباشرة داخل شات التليجرام...</b>\n🎬 <b>${views.escapeHtml(title)}</b>\n🎯 الجودة: <b>${quality.quality}</b>\n<i>يرجى الانتظار بضع ثوانٍ بينما يقوم سيرفر التليجرام بالمعالجة...</i>`,
+    `⏳ <b>جاري إرسال الفيديو مباشرة داخل شات التليجرام...</b>\n🎬 <b>${views.escapeHtml(title)}</b>\n🎯 الجودة: <b>${views.escapeHtml(quality.quality)}</b>\n<i>يرجى الانتظار بضع ثوانٍ بينما يقوم سيرفر التليجرام بالمعالجة...</i>`,
   );
   const statusMsgId = extractMsgId(statusMsg);
 
-  const caption = `🎬 <b>${views.escapeHtml(title)}</b>\n🎯 الجودة: <b>${quality.quality}</b>${quality.size ? ` • 📦 ${quality.size}` : ""}\n\n🍿 مشاهدة ممتعة عبر بوت فيلماتي!`;
+  const caption = `🎬 <b>${views.escapeHtml(title)}</b>\n🎯 الجودة: <b>${views.escapeHtml(quality.quality)}</b>${quality.size ? ` • 📦 ${views.escapeHtml(quality.size)}` : ""}\n\n🍿 مشاهدة ممتعة عبر بوت فيلماتي!`;
   const videoKeyboard = {
     inline_keyboard: [
       [{ text: "⬇️ رابط التحميل المباشر (.mp4)", url: quality.directVideoUrl }],
@@ -643,10 +643,32 @@ async function searchBotTitles(
 ): Promise<Candidate[]> {
   const disabled = parseList(env.PROVIDERS_DISABLED);
   const engine = await searchTitles(env, query, { augment: false });
-  // The engine fell back to the providers itself (TMDB empty): its
-  // results ARE the provider candidates — no second sweep needed.
+  // The engine fell back to the providers itself (TMDB empty): map both
+  // TMDB-matched items and raw provider items into valid Candidates.
   if (engine.source === "providers") {
-    return (engine.results as unknown as Candidate[]).slice(0, 10);
+    const out: Candidate[] = [];
+    for (const item of engine.results.slice(0, 10)) {
+      if (item.providerUrl) {
+        const matchedProv = ALL_PROVIDERS.find(
+          (p) => p.label === item.provider || p.id === item.provider,
+        );
+        const siteId = matchedProv?.id || item.provider || "akwam";
+        out.push({
+          id: `${siteId}:${item.providerUrl}`,
+          title: item.title || item.name || query,
+          kind: item.media_type === "tv" ? "series" : "movie",
+          site: siteId,
+          siteLabel: item.provider || matchedProv?.label || siteId,
+          url: item.providerUrl,
+          poster: item.poster,
+          year: item.release_date ? Number(item.release_date.slice(0, 4)) || undefined : undefined,
+        });
+      } else if (item.id) {
+        const m = await attachProviderCandidate(env, item, disabled, undefined, { pages: 1 });
+        if (m) out.push(m);
+      }
+    }
+    return out;
   }
   const wanted = engine.results
     .filter(
@@ -758,11 +780,20 @@ async function handleCallbackQuery(cb: any, bot: TelegramClient, store: AppStore
   const callbackId = cb.id;
   const chatId = cb.message?.chat?.id;
   const messageId = cb.message?.message_id;
+  const userId = cb.from?.id;
   const data = cb.data || "";
 
   if (!chatId || !messageId) return;
 
-  await bot.answerCallbackQuery(callbackId);
+  const owners = parseOwnerIds(env.OWNER_IDS);
+  if (owners.size > 0 && (!userId || !owners.has(userId))) {
+    await bot.answerCallbackQuery(callbackId, "⛔️ هذا البوت مخصص للاستخدام الشخصي المصرح به فقط.", true);
+    return;
+  }
+
+  if (!data.startsWith("mov|ar|") && !data.startsWith("mov|send|")) {
+    await bot.answerCallbackQuery(callbackId);
+  }
 
   // Main navigation
   if (data === "cmd:film") {
@@ -960,7 +991,7 @@ async function handleCallbackQuery(cb: any, bot: TelegramClient, store: AppStore
           await bot.safeEdit(chatId, messageId, `⏳ جاري جلب جودات <b>${views.escapeHtml(ep.title)}</b>...`);
           const epSources = await provider.getEpisodeSources(ep);
           const epKey = shortKey();
-          await store.put(`mov_e:${epKey}`, JSON.stringify({ ep, epSources, itemKey, details, seasonIdx }), 3600);
+          await store.put(`mov_e:${epKey}`, JSON.stringify({ ep, epSources, itemKey, searchKey, details, seasonIdx }), 3600);
           const text = views.formatEpisodeDetails(details.title, ep.title);
           const keyboard = kb.buildEpisodeQualitiesKeyboard(epKey, itemKey, epSources);
           await bot.safeEdit(chatId, messageId, text, { reply_markup: keyboard });
@@ -1077,7 +1108,7 @@ async function handleCallbackQuery(cb: any, bot: TelegramClient, store: AppStore
     const epSources = await provider.getEpisodeSources(ep);
 
     const epKey = shortKey();
-    await store.put(`mov_e:${epKey}`, JSON.stringify({ ep, epSources, itemKey, details, seasonIdx }), 3600);
+    await store.put(`mov_e:${epKey}`, JSON.stringify({ ep, epSources, itemKey, searchKey: stored.searchKey || "", details, seasonIdx }), 3600);
 
     const text = views.formatEpisodeDetails(details.title, ep.title);
     const keyboard = kb.buildEpisodeQualitiesKeyboard(epKey, itemKey, epSources);
@@ -1290,11 +1321,11 @@ async function handleCallbackQuery(cb: any, bot: TelegramClient, store: AppStore
 
     const statusMsg = await bot.sendMessage(
       chatId,
-      `⏳ <b>جاري إرسال الفيديو مباشرة داخل شات التليجرام...</b>\n🎬 <b>${views.escapeHtml(item.title)}</b>\n🎯 الجودة: <b>${item.quality}</b>\n<i>يرجى الانتظار بضع ثوانٍ بينما يقوم سيرفر التليجرام بالمعالجة...</i>`,
+      `⏳ <b>جاري إرسال الفيديو مباشرة داخل شات التليجرام...</b>\n🎬 <b>${views.escapeHtml(item.title)}</b>\n🎯 الجودة: <b>${views.escapeHtml(item.quality)}</b>\n<i>يرجى الانتظار بضع ثوانٍ بينما يقوم سيرفر التليجرام بالمعالجة...</i>`,
     );
     const statusMsgId = extractMsgId(statusMsg);
 
-    const caption = `🎬 <b>${views.escapeHtml(item.title)}</b>\n🎯 الجودة: <b>${item.quality}</b>${item.size ? ` • 📦 ${item.size}` : ""}\n\n🍿 مشاهدة ممتعة عبر بوت فيلماتي!`;
+    const caption = `🎬 <b>${views.escapeHtml(item.title)}</b>\n🎯 الجودة: <b>${views.escapeHtml(item.quality)}</b>${item.size ? ` • 📦 ${views.escapeHtml(item.size)}` : ""}\n\n🍿 مشاهدة ممتعة عبر بوت فيلماتي!`;
     const videoKeyboard = {
       inline_keyboard: [
         [{ text: "⬇️ رابط التحميل المباشر (.mp4)", url: item.directVideoUrl }],

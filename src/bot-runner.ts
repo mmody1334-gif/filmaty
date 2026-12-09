@@ -14,14 +14,18 @@ const BOT_TOKEN = process.env.BOT_TOKEN;
 if (!BOT_TOKEN) {
   throw new Error("BOT_TOKEN environment variable is required");
 }
-const SIGNING_SECRET = process.env.SIGNING_SECRET || "filmaty-secret-key-2026-super-secure";
-const OWNER_IDS = process.env.OWNER_IDS || "2092236677";
+const SIGNING_SECRET = process.env.SIGNING_SECRET;
+if (!SIGNING_SECRET) {
+  throw new Error("SIGNING_SECRET environment variable is required");
+}
+const OWNER_IDS = process.env.OWNER_IDS || "";
 const API_BASE = `https://api.telegram.org/bot${BOT_TOKEN}`;
 
 const env: Env = {
   BOT_TOKEN,
   SIGNING_SECRET,
   OWNER_IDS,
+  TMDB_KEY: process.env.TMDB_KEY,
   CACHE: undefined as any,
   DB: undefined as any,
 };

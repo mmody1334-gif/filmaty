@@ -1,5 +1,7 @@
-const CACHE_NAME = "filmaty-shell-v1";
+const CACHE_NAME = "filmaty-shell-v2";
+const IMG_CACHE_LIMIT = 150;
 const PRECACHE_ASSETS = [
+  "./",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -37,41 +39,72 @@ self.addEventListener("fetch", (event) => {
   if (
     path.includes("/api/") ||
     path.endsWith("/stream") ||
-    path.includes("/stream?") ||
     path.endsWith("/watch") ||
     path.endsWith("/lab")
   ) {
     return;
   }
 
-  // Network-first for HTML navigations so fresh deploys arrive immediately.
+  // Network-first for HTML navigations; cache successful responses so offline mode works.
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(async () => {
-        const cached = await caches.match(req);
-        if (cached) return cached;
-        return new Response(
-          '<!doctype html><html lang="ar" dir="rtl"><body style="background:#141414;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center"><div><h2>لا يوجد اتصال بالإنترنت</h2><p>تأكد من الشبكة ثم أعد المحاولة.</p></div></body></html>',
-          { status: 503, headers: { "content-type": "text/html; charset=utf-8" } }
-        );
+      fetch(req)
+        .then(async (fresh) => {
+          if (fresh && fresh.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put(req, fresh.clone()).catch(() => {});
+          }
+          return fresh;
+        })
+        .catch(async () => {
+          const cached = await caches.match(req);
+          if (cached) return cached;
+          return new Response(
+            '<!doctype html><html lang="ar" dir="rtl"><body style="background:#141414;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center"><div><h2>لا يوجد اتصال بالإنترنت</h2><p>تأكد من الشبكة ثم أعد المحاولة.</p></div></body></html>',
+            { status: 503, headers: { "content-type": "text/html; charset=utf-8" } }
+          );
+        })
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for manifest.json so updates propagate without cache busting.
+  if (path.endsWith("/manifest.json")) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const hit = await cache.match(req);
+        const netPromise = fetch(req)
+          .then((fresh) => {
+            if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
+            return fresh;
+          })
+          .catch(() => hit);
+        return hit || netPromise;
       })
     );
     return;
   }
 
-  // Cache-first for posters (/img/) and PWA static assets (/icons/, manifest.json).
-  if (
-    path.includes("/img/") ||
-    path.includes("/icons/") ||
-    path.endsWith("/manifest.json")
-  ) {
+  // Cache-first for posters (/img/) and PWA icons (/icons/), capping poster entries.
+  if (path.includes("/img/") || path.includes("/icons/")) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(req);
         if (hit) return hit;
         const fresh = await fetch(req);
         if (fresh && fresh.ok) {
-          cache.put(req, fresh.clone()).catch(() => {});
+          cache
+            .put(req, fresh.clone())
+            .then(async () => {
+              if (path.includes("/img/")) {
+                const keys = await cache.keys();
+                const imgKeys = keys.filter((k) => new URL(k.url).pathname.includes("/img/"));
+                for (let i = 0; i < imgKeys.length - IMG_CACHE_LIMIT; i++) {
+                  await cache.delete(imgKeys[i]);
+                }
+              }
+            })
+            .catch(() => {});
         }
         return fresh;
       })

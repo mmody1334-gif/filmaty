@@ -50,7 +50,7 @@ test("main site tracks playback position while watching", () => {
   const main = readFileSync(mainPath, "utf-8");
   assert.ok(main.includes("videoNative.addEventListener('timeupdate'"), "position must be saved while playing");
   assert.ok(main.includes("videoNative.addEventListener('pause'"), "position must be saved on pause");
-  assert.ok(main.includes("document.addEventListener('pagehide'"), "position must be saved when the page hides");
+  assert.ok(main.includes("window.addEventListener('pagehide'"), "position must be saved when the page hides");
   assert.ok(main.includes("videoNative.addEventListener('ended'"), "ending must mark the title watched");
 });
 
@@ -94,6 +94,6 @@ test("TV tracks playback position while watching", () => {
   const tv = readFileSync(tvPath, "utf-8");
   assert.ok(tv.includes("tvVideo.addEventListener('timeupdate'"), "TV position must be saved while playing");
   assert.ok(tv.includes("tvVideo.addEventListener('pause'"), "TV position must be saved on pause");
-  assert.ok(tv.includes("document.addEventListener('pagehide'"), "TV position must be saved when the page hides");
+  assert.ok(tv.includes("window.addEventListener('pagehide'"), "TV position must be saved when the page hides");
   assert.ok(tv.includes("tvVideo.addEventListener('ended'"), "TV ending must mark the title watched");
 });

@@ -200,9 +200,10 @@ async function gtxBatch(lines: string[]): Promise<string[] | null> {
   return out.length === lines.length ? out : null;
 }
 
-/** Translate lines to Arabic; if Google merges/splits lines, retry that batch in halves. */
-async function translateLines(lines: string[], depth = 0): Promise<string[]> {
-  if (!lines.length) return [];
+/** Translate lines to Arabic; if Google merges/splits lines, retry that batch in halves (bounded budget). */
+async function translateLines(lines: string[], depth = 0, budget = { left: 20 }): Promise<string[]> {
+  if (!lines.length || budget.left <= 0) return lines;
+  budget.left -= 1;
   let out: string[] | null = null;
   try {
     out = await gtxBatch(lines);
@@ -210,9 +211,9 @@ async function translateLines(lines: string[], depth = 0): Promise<string[]> {
     out = null;
   }
   if (out) return out;
-  if (lines.length === 1 || depth > 6) {
-    // last resort: one attempt for a single line, else keep original text
-    if (lines.length === 1) {
+  if (lines.length === 1 || depth >= 3 || budget.left <= 0) {
+    if (lines.length === 1 && budget.left > 0) {
+      budget.left -= 1;
       try {
         const one = await gtxBatch([lines[0].replace(/\n/g, " ")]);
         if (one) return one;
@@ -223,8 +224,8 @@ async function translateLines(lines: string[], depth = 0): Promise<string[]> {
     return lines;
   }
   const mid = Math.ceil(lines.length / 2);
-  const a = await translateLines(lines.slice(0, mid), depth + 1);
-  const b = await translateLines(lines.slice(mid), depth + 1);
+  const a = await translateLines(lines.slice(0, mid), depth + 1, budget);
+  const b = await translateLines(lines.slice(mid), depth + 1, budget);
   return [...a, ...b];
 }
 
@@ -259,13 +260,14 @@ export async function translateVttToArabic(vtt: string): Promise<string | null> 
   }
   if (cur.length) batches.push(cur);
 
+  const budget = { left: 20 };
   const results: string[][] = new Array(batches.length);
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(MT_CONCURRENCY, batches.length) }, async () => {
       while (next < batches.length) {
         const i = next++;
-        results[i] = await translateLines(batches[i]);
+        results[i] = await translateLines(batches[i], 0, budget);
       }
     }),
   );
@@ -297,6 +299,7 @@ async function fetchSafeSubtitleResponse(initialUrl: URL): Promise<Response | "f
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
       if (!loc || hop === 2) return null;
       let nextUrl: URL;
       try {
@@ -344,7 +347,7 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
       }
       let vtt = srtToVtt(decodeSubtitleBytes(buf));
       if ((url.searchParams.get("tr") || "") === "ar") {
-        const key = `subtr:v1:ar:${safeUrl.pathname}${safeUrl.search}`;
+        const key = `subtr:v1:ar:${safeUrl.hostname}${safeUrl.pathname}${safeUrl.search}`;
         const cachedVtt = await edgeGet(key, env.CACHE);
         if (cachedVtt) {
           vtt = cachedVtt;

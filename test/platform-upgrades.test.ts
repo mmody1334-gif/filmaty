@@ -136,7 +136,7 @@ test("GET /sw.js and /manifest.json serve valid Worker PWA responses", async () 
   assert.equal(swRes.status, 200);
   assert.match(swRes.headers.get("content-type") || "", /javascript/);
   const swText = await swRes.text();
-  assert.ok(swText.includes("filmaty-shell-v1"));
+  assert.match(swText, /filmaty-shell-v\d+/);
 
   const mfRes = await callWorker("/manifest.json", env);
   assert.equal(mfRes.status, 200);

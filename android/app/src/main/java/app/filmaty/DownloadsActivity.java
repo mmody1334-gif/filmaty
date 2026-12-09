@@ -12,6 +12,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.MimeTypeMap;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -31,8 +32,10 @@ import java.util.Locale;
 public class DownloadsActivity extends Activity {
 
     private LinearLayout list;
+    private ScrollView scroll;
     private TextView empty;
     private LinearLayout limitRow;
+    private String lastSnapshot = "";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
@@ -81,7 +84,7 @@ public class DownloadsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         renderLimitButtons();
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list, new ScrollView.LayoutParams(
@@ -96,12 +99,14 @@ public class DownloadsActivity extends Activity {
         empty.setGravity(Gravity.CENTER);
         empty.setPadding(0, dp(48), 0, 0);
         rootLayout.addView(empty, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        DownloadQueue.pump(this);
+        lastSnapshot = "";
         refresh();
         handler.postDelayed(tick, 1000);
     }
@@ -134,8 +139,19 @@ public class DownloadsActivity extends Activity {
 
     private void refresh() {
         List<DownloadQueue.Row> rows = DownloadQueue.rows(this);
+        StringBuilder snap = new StringBuilder();
+        for (DownloadQueue.Row row : rows) {
+            snap.append(row.key).append('|').append(row.state).append('|')
+                    .append(row.downloaded).append('/').append(row.total).append(';');
+        }
+        String nextSnapshot = snap.toString();
+        if (nextSnapshot.equals(lastSnapshot)) return;
+        lastSnapshot = nextSnapshot;
+
         list.removeAllViews();
-        empty.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean isEmpty = rows.isEmpty();
+        if (scroll != null) scroll.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
+        empty.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
         for (DownloadQueue.Row row : rows) {
             list.addView(rowView(row), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -250,13 +266,25 @@ public class DownloadsActivity extends Activity {
             Toast.makeText(this, "الملف مش متاح", Toast.LENGTH_SHORT).show();
             return;
         }
+        String mime = row.mime == null ? "" : row.mime.trim();
+        if (mime.isEmpty() || "application/octet-stream".equalsIgnoreCase(mime)
+                || "binary/octet-stream".equalsIgnoreCase(mime)) {
+            String ext = MimeTypeMap.getFileExtensionFromUrl(row.name);
+            if (ext == null || ext.isEmpty()) {
+                int dot = row.name != null ? row.name.lastIndexOf('.') : -1;
+                if (dot >= 0 && dot < row.name.length() - 1) ext = row.name.substring(dot + 1);
+            }
+            String guessed = ext != null && !ext.isEmpty()
+                    ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT))
+                    : null;
+            mime = (guessed != null && !guessed.isEmpty()) ? guessed : "video/*";
+        }
         Intent i = new Intent(Intent.ACTION_VIEW);
-        String mime = (row.mime == null || row.mime.isEmpty()) ? "video/*" : row.mime;
         i.setDataAndType(uri, mime);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             startActivity(i);
-        } catch (ActivityNotFoundException e) {
+        } catch (ActivityNotFoundException | SecurityException e) {
             Toast.makeText(this, "مفيش تطبيق يفتح نوع الملف ده", Toast.LENGTH_SHORT).show();
         }
     }

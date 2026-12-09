@@ -18,8 +18,10 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build web app bundle
-        run: npm run build:webapp
+      - name: Build & verify
+        run: |
+          npm run typecheck
+          npm test
 
       # Separate Worker named filmaty-preview. No cron, bot off, production untouched.
       - name: Prepare preview config

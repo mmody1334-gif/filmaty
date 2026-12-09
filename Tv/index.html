@@ -406,8 +406,6 @@
       const defs = [
         ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
         ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
-        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
-        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
       ];
       return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
     }
@@ -480,6 +478,16 @@
       const next = [username, ...readSavedUsersList().filter((u) => u !== username)].slice(0, 10);
       try { localStorage.setItem(USERS_LIST_KEY, JSON.stringify(next)); } catch (e) {}
     }
+    const PINS_KEY = 'filmaty:pins:v1';
+    function readTvPins() { try { return JSON.parse(localStorage.getItem(PINS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+    function tvPinOf(u) { const p = u ? readTvPins()[u] : ''; return /^\d{4}$/.test(p || '') ? p : ''; }
+    function rememberTvPin(u, p) {
+      try { const m = readTvPins(); m[u] = p; localStorage.setItem(PINS_KEY, JSON.stringify(m)); } catch (e) {}
+    }
+    function safeUrl(u, fallback = '') {
+      const s = String(u || '');
+      return /^https?:\/\//i.test(s) ? s : fallback;
+    }
     const TV_AVATAR_KEY = 'filmaty:avatar:v1';
     const TV_AVATARS = ['🎬', '🍿', '👑', '🚀', '🦁', '🦉', '🌟', '📺'];
     function readTvAvatarStore() {
@@ -537,10 +545,12 @@
       if (!user) return null;
       saveTvUserSnapshot();
       const av = readTvAvatarStore();
+      const pin = tvPinOf(user);
       const payload = {
         username: user,
         updatedAt: Date.now(),
         ...(av ? { avatar: av } : {}),
+        ...(pin ? { pin } : {}),
         progress: readProgressStore(),
         watched: readWatchedStore(),
         myList: readMyListStore(),
@@ -1000,23 +1010,26 @@
       document.getElementById('tvHero').classList.add('hidden');
     }
     function cardHtml(item, extraClass = '', ribbon = '') {
-      const title = item.title || item.name || 'بدون عنوان';
+      const rawTitle = item.title || item.name || 'بدون عنوان';
+      const title = escHtml(rawTitle);
       const date = item.release_date || item.first_air_date || '';
-      const year = date ? date.slice(0, 4) : '';
-      const rating = item.vote_average ? item.vote_average.toFixed(1) : '7.5';
-      const poster = item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/161e2e/94a3b8?text=No+Poster');
+      const year = escHtml(date ? date.slice(0, 4) : '');
+      const ratingNum = Number(item.vote_average);
+      const rating = escHtml(Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : '7.5');
+      const poster = escHtml(safeUrl(item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : ''), 'https://placehold.co/300x450/161e2e/94a3b8?text=No+Poster'));
       const kind = item.media_type === 'tv' ? 'مسلسل' : 'فيلم';
-      const type = item.media_type || (item.name ? 'tv' : 'movie');
+      const type = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
+      const idNum = Number(item.id) || 0;
       return `
-        <div class="tv-card tv-focus group cursor-pointer${extraClass ? ' ' + extraClass : ''}" tabindex="0" role="button" data-id="${item.id}" data-type="${type}">
+        <div class="tv-card tv-focus group cursor-pointer${extraClass ? ' ' + extraClass : ''}" tabindex="0" role="button" data-id="${idNum}" data-type="${type}">
           <div class="relative aspect-[2/3] bg-[#1f1f1f] overflow-hidden rounded-xl">
             <img src="${poster}" alt="${title}" loading="lazy" class="w-full h-full object-cover rounded-xl group-hover:opacity-90 transition">
             <span class="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 text-amber-400 text-sm font-extrabold border border-amber-500/20">⭐ ${rating}</span>
             <span class="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-black/75 text-slate-300 text-xs font-bold border border-white/10">${kind}</span>
-            ${ribbon ? `<span class="tv-top10-ribbon">${ribbon}</span>` : ''}
+            ${ribbon ? `<span class="tv-top10-ribbon">${escHtml(ribbon)}</span>` : ''}
           </div>
           <div class="pt-2 px-1">
-            <h4 class="text-sm md:text-base font-bold text-white truncate">${escHtml(title)}</h4>
+            <h4 class="text-sm md:text-base font-bold text-white truncate">${title}</h4>
             ${enTitleOf(item) ? `<div class="text-xs text-slate-300 font-semibold truncate mt-0.5" dir="ltr" style="text-align:right">${escHtml(enTitleOf(item))}</div>` : ''}
             <div class="flex items-center justify-between mt-0.5 text-xs md:text-sm text-slate-400 font-medium">
               <span>${year}</span>
@@ -1683,14 +1696,15 @@
         <p class="px-5 pt-3 pb-1 text-sm font-extrabold text-slate-400">${title}</p>
         ${items.map((it) => {
           if (isRecent) {
-            const q = String(it).replace(/"/g, '&quot;');
+            const q = escHtml(String(it));
             return `<button class="tv-suggest-item tv-focus w-full text-right px-5 py-3 text-base font-bold text-white hover:bg-slate-800 transition flex items-center gap-2" data-query="${q}"><span>🕘</span><span class="truncate">${q}</span></button>`;
           }
-          const name = (it.title || it.name || 'بدون عنوان').replace(/"/g, '&quot;');
+          const name = escHtml(it.title || it.name || 'بدون عنوان');
           const date = it.release_date || it.first_air_date || '';
-          const year = date ? date.slice(0, 4) : '';
-          const kind = (it.media_type || (it.name ? 'tv' : 'movie')) === 'tv' ? 'مسلسل' : 'فيلم';
-          return `<button class="tv-suggest-item tv-focus w-full text-right px-5 py-3 text-base font-bold text-white hover:bg-slate-800 transition flex items-center justify-between gap-2" data-id="${it.id}" data-type="${it.media_type || (it.name ? 'tv' : 'movie')}"><span class="truncate">${name}</span><span class="text-sm text-slate-400 shrink-0">${kind} ${year}</span></button>`;
+          const year = escHtml(date ? date.slice(0, 4) : '');
+          const itType = (it.media_type === 'tv' || (!it.media_type && it.name)) ? 'tv' : 'movie';
+          const kind = itType === 'tv' ? 'مسلسل' : 'فيلم';
+          return `<button class="tv-suggest-item tv-focus w-full text-right px-5 py-3 text-base font-bold text-white hover:bg-slate-800 transition flex items-center justify-between gap-2" data-id="${Number(it.id) || 0}" data-type="${itType}"><span class="truncate">${name}</span><span class="text-sm text-slate-400 shrink-0">${kind} ${year}</span></button>`;
         }).join('')}
       `;
       tvSuggest.classList.remove('hidden');
@@ -2193,7 +2207,7 @@
       }
       armTvAutoNext();
     });
-    document.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', () => {
       trackProgress(true);
       syncTvProfileToCloud(true);
     });
@@ -2669,9 +2683,16 @@
     async function pullTvProfileFromCloud(username) {
       if (!username) return;
       try {
-        const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`);
+        const pin = tvPinOf(username);
+        const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+          headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+        });
         const data = await res.json().catch(() => null);
         if (!data || !data.ok || username !== activeTvUser) return;
+        if (data.locked) {
+          setTvProfileStatus('الحساب محمي بـ PIN — افتح الحساب من الموقع أو أدخل الـ PIN.', true);
+          return;
+        }
         const localSnap = readTvUserSnapshot(username);
         if (localSnap && (localSnap.updatedAt || 0) > (data.profile?.updatedAt || 0)) {
           await syncTvProfileToCloud(false);
@@ -2695,6 +2716,32 @@
       if (tvProfileSubmit) tvProfileSubmit.disabled = true;
       setTvProfileStatus('جاري تحميل بيانات حسابك...');
       try {
+        let pin = tvPinOf(username);
+        let pre = null;
+        try {
+          const r0 = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+            headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+          });
+          pre = await r0.json().catch(() => null);
+        } catch (e) {}
+        if (pre && pre.ok && pre.locked) {
+          const entered = window.prompt('هذا الحساب محمي — اكتب الـ PIN (4 أرقام):', '') || '';
+          if (!/^\d{4}$/.test(entered.trim())) {
+            setTvProfileStatus('الحساب محمي بـ PIN من 4 أرقام.', true);
+            return;
+          }
+          pin = entered.trim();
+          const r1 = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+            headers: { 'X-Filmaty-Pin': pin },
+          });
+          const d1 = await r1.json().catch(() => null);
+          if (!d1 || !d1.ok || d1.locked) {
+            setTvProfileStatus(d1?.error === 'too_many' ? 'محاولات غلط كتير، جرّب بعد ربع ساعة.' : 'الـ PIN غلط.', true);
+            return;
+          }
+          rememberTvPin(username, pin);
+        }
+
         const prevUser = activeTvUser;
         if (prevUser && prevUser !== username) {
           await syncTvProfileToCloud(false, prevUser);
@@ -2706,15 +2753,19 @@
         }
         let syncedProfile = null;
         try {
-          const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`);
+          const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+            headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+          });
           const data = await res.json().catch(() => null);
           const localSnap = readTvUserSnapshot(username);
           if (data && data.ok) {
-            if (!data.exists && hadGuestData && guestBundle) {
+            if (data.locked) {
+              syncedProfile = localSnap || null;
+            } else if (!data.exists && hadGuestData && guestBundle) {
               const postRes = await fetch(`${API_BASE}/api/profile`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain' },
-                body: JSON.stringify({ username, ...guestBundle }),
+                body: JSON.stringify({ username, ...(pin ? { pin } : {}), ...guestBundle }),
               });
               const postData = await postRes.json().catch(() => null);
               syncedProfile = postData?.profile || guestBundle;
@@ -2722,7 +2773,7 @@
               const postRes = await fetch(`${API_BASE}/api/profile`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain' },
-                body: JSON.stringify({ username, ...localSnap }),
+                body: JSON.stringify({ username, ...(pin ? { pin } : {}), ...localSnap }),
               });
               const postData = await postRes.json().catch(() => null);
               syncedProfile = postData?.profile || data.profile;

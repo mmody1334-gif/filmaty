@@ -5,14 +5,24 @@ import { normalizeArabic, parseSeasonEpisode, parseYear } from "./normalize.ts";
 import { AkwamProvider } from "../providers/akwam.ts";
 import { findProvider, searchAllProviders } from "../providers/index.ts";
 import type { Candidate, MediaKind, Provider, ResolvedStream } from "../providers/types.ts";
+import { tmdbApiKey } from "./search.ts";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
+
+function urlHostMatches(rawUrl: string, domain: string): boolean {
+  try {
+    const h = new URL(rawUrl).hostname.toLowerCase();
+    return h === domain || h.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
 
 export function isDirectMediaUrl(url?: string): boolean {
   if (!url) return false;
   return (
-    url.includes("downet.net") ||
-    url.includes("okprimeone.site") ||
+    urlHostMatches(url, "downet.net") ||
+    urlHostMatches(url, "okprimeone.site") ||
     /\.(mp4|mkv|webm|avi)(\?|$)/i.test(url)
   );
 }
@@ -27,7 +37,7 @@ export function isDirectMediaUrl(url?: string): boolean {
 // SIGNED_LINK_CACHE_TTL below).
 export function isTimeBoundDirectUrl(url?: string): boolean {
   if (!url) return false;
-  return url.includes("okprimeone.site") || url.includes("downet.net");
+  return urlHostMatches(url, "okprimeone.site") || urlHostMatches(url, "downet.net");
 }
 
 const RESOLVER_UA =
@@ -257,7 +267,7 @@ export async function fetchTmdbDetails(
   language: string,
   appendToResponse?: string,
 ): Promise<any | null> {
-  const key = env.TMDB_KEY;
+  const key = tmdbApiKey(env);
   if (!key) return null;
   const path = type === "tv" ? "tv" : "movie";
   try {
@@ -813,11 +823,16 @@ async function resolveServersByTmdbUncached(
       for (const item of resolvedBatch) {
         if (!item || servers.length >= MAX_DIRECT_SERVERS) continue;
         const { candidate, provider, streams } = item;
-        const uniqueStreams = streams.filter(
-          (s) =>
-            !seenDirectUrls.has(s.directVideoUrl) &&
-            !(kind === "movie" && yearConflicts(decodeURIComponent(s.directVideoUrl.split("/").pop() ?? ""), enTitle.year)),
-        );
+        const uniqueStreams = streams.filter((s) => {
+          if (seenDirectUrls.has(s.directVideoUrl)) return false;
+          if (kind !== "movie") return true;
+          const seg = s.directVideoUrl.split("/").pop() ?? "";
+          let decoded = seg;
+          try {
+            decoded = decodeURIComponent(seg);
+          } catch {}
+          return !yearConflicts(decoded, enTitle.year);
+        });
         if (uniqueStreams.length > 0) {
           usedSites.add(candidate.site);
           for (const s of uniqueStreams) seenDirectUrls.add(s.directVideoUrl);

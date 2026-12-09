@@ -11,11 +11,25 @@ export interface PlayerOptions {
   serverTag?: string;
 }
 
+function safeHttpUrl(raw?: string): string {
+  if (!raw) return "";
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch {}
+  return "";
+}
+
 export function renderPlayerHtml(opts: PlayerOptions): string {
   const safeTitle = escapeHtml(opts.title);
   const isEmbed = opts.kind === "embed";
   const isHls = opts.kind === "hls";
-  const initialVideoSrc = !isHls && opts.directUrl ? opts.directUrl : opts.streamUrl;
+  const safeStreamUrl = safeHttpUrl(opts.streamUrl);
+  const safeDirectUrl = safeHttpUrl(opts.directUrl);
+  const safeDownloadUrl = safeHttpUrl(opts.downloadUrl);
+  const safePoster = safeHttpUrl(opts.poster);
+  const initialVideoSrc = !isHls && safeDirectUrl ? safeDirectUrl : safeStreamUrl;
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -226,10 +240,8 @@ export function renderPlayerHtml(opts: PlayerOptions): string {
   <div class="player-container">
     ${
       isEmbed
-        ? `<iframe src="${escapeHtml(opts.streamUrl)}" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>`
-        : `<video id="videoPlayer" controls playsinline preload="metadata" poster="${escapeHtml(opts.poster || "")}">
-             <source src="${escapeHtml(initialVideoSrc)}" type="${isHls ? "application/x-mpegURL" : "video/mp4"}">
-           </video>`
+        ? `<iframe src="${escapeHtml(safeStreamUrl)}" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>`
+        : `<video id="videoPlayer" src="${escapeHtml(initialVideoSrc)}" controls playsinline preload="metadata" poster="${escapeHtml(safePoster)}"></video>`
     }
   </div>
 
@@ -273,9 +285,11 @@ export function renderPlayerHtml(opts: PlayerOptions): string {
 
     <div class="actions-grid">
       ${
-        opts.downloadUrl
-          ? `<a href="${escapeHtml(opts.downloadUrl)}" class="btn btn-primary" download target="_blank">📥 تحميل مباشر فائق السرعة</a>`
-          : `<a href="${escapeHtml(opts.streamUrl)}" class="btn btn-primary" download target="_blank">📥 تحميل الملف</a>`
+        safeDownloadUrl
+          ? `<a href="${escapeHtml(safeDownloadUrl)}" class="btn btn-primary" download target="_blank" rel="noopener noreferrer">📥 تحميل مباشر فائق السرعة</a>`
+          : !isEmbed && !isHls && safeStreamUrl
+            ? `<a href="${escapeHtml(safeStreamUrl)}" class="btn btn-primary" download target="_blank" rel="noopener noreferrer">📥 تحميل الملف</a>`
+            : ""
       }
       <button class="btn btn-secondary" type="button" onclick="closeTelegram()">↩️ رجوع للتليجرام</button>
     </div>
@@ -286,9 +300,9 @@ export function renderPlayerHtml(opts: PlayerOptions): string {
   </footer>
 
   <script>
-    const STREAM_FALLBACK_URL = ${jsonForScript(opts.streamUrl)};
+    const STREAM_FALLBACK_URL = ${jsonForScript(safeStreamUrl)};
     const WATCH_POS_KEY = ${jsonForScript(`filmaty:watch-pos:${opts.title || ""}:${opts.season || 0}:${opts.episode || 0}`)};
-    let usingDirectCdn = ${Boolean(!isHls && opts.directUrl)};
+    let usingDirectCdn = ${Boolean(!isHls && safeDirectUrl)};
     let savedPosApplied = false;
     let lastPosSave = 0;
 
@@ -304,6 +318,14 @@ export function renderPlayerHtml(opts: PlayerOptions): string {
           ? `
       if (typeof Hls !== 'undefined' && Hls.isSupported()) {
         const hls = new Hls({ capLevelToPlayerSize: true });
+        let hlsRecoveries = 0;
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data || !data.fatal || hlsRecoveries >= 3) return;
+          hlsRecoveries += 1;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else hls.destroy();
+        });
         hls.loadSource(STREAM_FALLBACK_URL);
         hls.attachMedia(video);
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {

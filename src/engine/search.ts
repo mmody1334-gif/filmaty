@@ -329,7 +329,9 @@ async function providerFallback(env: Env, query: string): Promise<SearchResultIt
 // attach to a real TMDB title.
 async function providerAugment(env: Env, normalizedQuery: string): Promise<SearchResultItem[]> {
   const disabled = parseList(env.PROVIDERS_DISABLED);
-  const candidates = await searchAllProviders(normalizedQuery, undefined, disabled);
+  const candidates = await searchAllProviders(normalizedQuery, undefined, disabled, false, undefined, {
+    pages: 1,
+  });
   const pool = candidates.filter((c) =>
     normalizeArabicQuery(c.title).includes(normalizedQuery),
   );

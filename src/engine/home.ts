@@ -93,10 +93,12 @@ export async function getHome(env: Env): Promise<HomeData> {
   }
 
   const data = await buildHome(env);
-  try {
-    await edgePut(HOME_CACHE_KEY, JSON.stringify(data), HOME_CACHE_TTL, env.CACHE);
-  } catch {
-    /* ignore */
+  if (data.mostWatched.length > 0 || data.topRated.length > 0) {
+    try {
+      await edgePut(HOME_CACHE_KEY, JSON.stringify(data), HOME_CACHE_TTL, env.CACHE);
+    } catch {
+      /* ignore */
+    }
   }
   return data;
 }
@@ -122,15 +124,20 @@ async function mostWatchedFromViews(env: Env): Promise<any[]> {
       top = [];
     }
   }
-  const items: any[] = [];
-  for (const entry of top.slice(0, TOP_N)) {
-    const details =
-      (await fetchTmdbDetails(env, entry.type, entry.id, "ar", "translations")) ||
-      (await fetchTmdbDetails(env, entry.type, entry.id, "en-US"));
-    if (details) {
+  const slice = top.slice(0, Math.min(TOP_N, 10));
+  const fetched = await Promise.allSettled(
+    slice.map(async (entry) => {
+      const details =
+        (await fetchTmdbDetails(env, entry.type, entry.id, "ar", "translations")) ||
+        (await fetchTmdbDetails(env, entry.type, entry.id, "en-US"));
+      if (!details) return null;
       const { translations, ...rest } = details;
-      items.push({ ...rest, media_type: entry.type, title_en: enTitleFromTranslations(details) });
-    }
+      return { ...rest, media_type: entry.type, title_en: enTitleFromTranslations(details) };
+    }),
+  );
+  const items: any[] = [];
+  for (const r of fetched) {
+    if (r.status === "fulfilled" && r.value) items.push(r.value);
   }
   if (items.length > 0) return items;
   // Never empty: fall back to TMDB trending.

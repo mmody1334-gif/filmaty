@@ -41,7 +41,15 @@ import { signToken, verifyToken } from "./engine/token.ts";
 import { edgeGet, edgePut } from "./engine/edge-cache.ts";
 import { downloadDisplayName } from "./engine/filenames.ts";
 import { renderPlayerHtml } from "./player/html.ts";
-import { FILMATY_MANIFEST_JSON, FILMATY_SW_JS, FILMATY_WEBAPP_HTML } from "./player/webapp-html.ts";
+import {
+  FILMATY_ICON_192_B64,
+  FILMATY_ICON_512_B64,
+  FILMATY_MANIFEST_JSON,
+  FILMATY_SW_JS,
+  FILMATY_TV_HTML,
+  FILMATY_TV_REMOTE_HTML,
+  FILMATY_WEBAPP_HTML,
+} from "./player/webapp-html.ts";
 import { handleTelegramUpdate } from "./telegram/handlers.ts";
 import { labHtml } from "./lab/embed-lab.ts";
 
@@ -52,6 +60,40 @@ export default {
     // Serve Filmaty WebApp directly at root (inject OpenGraph meta when deep-linked)
     if (url.pathname === "/" || url.pathname === "" || url.pathname === "/app" || url.pathname === "/web") {
       return await handleWebappHtml(request, env, url);
+    }
+
+    if (url.pathname === "/tv" || url.pathname === "/tv/" || url.pathname === "/Tv") {
+      return Response.redirect(`${url.origin}/Tv/${url.search}`, 302);
+    }
+
+    if ((url.pathname === "/Tv/" || url.pathname === "/Tv/index.html") && request.method === "GET") {
+      return new Response(FILMATY_TV_HTML, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+        },
+      });
+    }
+
+    if (url.pathname === "/Tv/remote") {
+      return Response.redirect(`${url.origin}/Tv/remote/${url.search}`, 302);
+    }
+
+    if ((url.pathname === "/Tv/remote/" || url.pathname === "/Tv/remote/index.html") && request.method === "GET") {
+      return new Response(FILMATY_TV_REMOTE_HTML, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+        },
+      });
+    }
+
+    if (url.pathname === "/icons/icon-192.png" && request.method === "GET") {
+      return pngFromBase64(FILMATY_ICON_192_B64);
+    }
+
+    if (url.pathname === "/icons/icon-512.png" && request.method === "GET") {
+      return pngFromBase64(FILMATY_ICON_512_B64);
     }
 
     // Health check endpoint
@@ -252,11 +294,24 @@ export default {
   },
 };
 
+function pngFromBase64(b64: string): Response {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Response(bytes, {
+    headers: {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=86400",
+      ...corsHeaders(),
+    },
+  });
+}
+
 function corsHeaders(): Record<string, string> {
   return {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "*",
+    "access-control-allow-headers": "Content-Type, X-Filmaty-Pin, Authorization",
   };
 }
 
@@ -528,8 +583,11 @@ async function handleApiBotCode(request: Request, env: Env): Promise<Response> {
     episode: episodeNum,
     quality: quality.quality,
   };
+  if (!env.CACHE) {
+    return jsonResponse({ ok: false, error: "cache_unavailable" }, 503);
+  }
   try {
-    await env.CACHE?.put(botCodeKey(code), JSON.stringify(payload), {
+    await env.CACHE.put(botCodeKey(code), JSON.stringify(payload), {
       expirationTtl: BOT_CODE_TTL_SECONDS,
     });
   } catch {
@@ -597,7 +655,7 @@ async function handleApiTvCommandPost(request: Request, env: Env): Promise<Respo
   const cmd: TvCommand = {
     id:
       typeof body?.cmdId === "string" && body.cmdId
-        ? body.cmdId
+        ? body.cmdId.slice(0, 64)
         : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     action,
     ts: Date.now(),
@@ -628,8 +686,11 @@ async function handleApiTvCommandPost(request: Request, env: Env): Promise<Respo
   if (!(await checkResolveRateLimit(env, ip, "tv-command"))) {
     return jsonResponse({ ok: false, error: "rate_limited" }, 429);
   }
+  if (!env.CACHE) {
+    return jsonResponse({ ok: false, error: "cache_unavailable" }, 503);
+  }
   try {
-    await env.CACHE?.put(tvCommandKey(session), JSON.stringify(cmd), {
+    await env.CACHE.put(tvCommandKey(session), JSON.stringify(cmd), {
       expirationTtl: TV_COMMAND_TTL_SECONDS,
     });
   } catch {
@@ -673,7 +734,11 @@ async function checkResolveRateLimit(
       for (const [k, v] of rateLimitHits) {
         if (v.expiresAt <= now) rateLimitHits.delete(k);
       }
-      if (rateLimitHits.size > 4000) rateLimitHits.clear();
+      while (rateLimitHits.size > 4000) {
+        const oldestKey = rateLimitHits.keys().next().value;
+        if (oldestKey === undefined) break;
+        rateLimitHits.delete(oldestKey);
+      }
     }
     const key = `rl:${bucket}:${ip}`;
     const entry = rateLimitHits.get(key);
@@ -801,9 +866,15 @@ async function handleApiResolve(
   );
 }
 
-function isCorsDirectCdn(url: string): boolean {
-  if (url.includes("downet.net")) return true;
-  if (url.includes("okprimeone.site") && (url.includes("i=0.0") || !/[?&]i=/.test(url))) return true;
+function isCorsDirectCdn(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    if (h === "downet.net" || h.endsWith(".downet.net")) return true;
+    if ((h === "okprimeone.site" || h.endsWith(".okprimeone.site")) && (u.searchParams.get("i") === "0.0" || !u.searchParams.has("i"))) {
+      return true;
+    }
+  } catch {}
   return false;
 }
 
@@ -932,7 +1003,7 @@ async function handleWebappHtml(_request: Request, env: Env, url: URL): Promise<
 }
 
 async function handleApiProfileGet(
-  _request: Request,
+  request: Request,
   env: Env,
   url: URL,
 ): Promise<Response> {
@@ -942,7 +1013,9 @@ async function handleApiProfileGet(
   if (!username) {
     return jsonResponse({ ok: false, error: "invalid_username" }, 400);
   }
-  const pinState = await checkProfilePin(env, username, url.searchParams.get("p"));
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const pin = request.headers.get("x-filmaty-pin") || url.searchParams.get("p");
+  const pinState = await checkProfilePin(env, username, pin, ip);
   if (pinState === "bad" || pinState === "too_many") {
     // Protected profile: never return data without the right PIN.
     return new Response(
@@ -980,9 +1053,16 @@ async function handleApiProfilePost(
   env: Env,
   url: URL,
 ): Promise<Response> {
+  const contentLen = Number(request.headers.get("content-length") || 0);
+  if (contentLen > 262144) {
+    return jsonResponse({ ok: false, error: "payload_too_large" }, 413);
+  }
   let body: any;
   try {
     const rawText = await request.text();
+    if (rawText.length > 262144) {
+      return jsonResponse({ ok: false, error: "payload_too_large" }, 413);
+    }
     body = JSON.parse(rawText);
   } catch {
     return jsonResponse({ ok: false, error: "invalid json" }, 400);
@@ -991,7 +1071,8 @@ async function handleApiProfilePost(
   if (!username) {
     return jsonResponse({ ok: false, error: "invalid_username" }, 400);
   }
-  const pinState = await checkProfilePin(env, username, body?.pin);
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const pinState = await checkProfilePin(env, username, body?.pin, ip);
   if (pinState === "bad" || pinState === "too_many") {
     return jsonResponse(
       { ok: false, error: pinState === "too_many" ? "too_many" : "bad_pin", locked: true },
@@ -1004,7 +1085,7 @@ async function handleApiProfilePost(
     if (!isValidPin(wantedPin)) {
       return jsonResponse({ ok: false, error: "invalid_pin" }, 400);
     }
-    await setProfilePin(env, username, wantedPin);
+    await setProfilePin(env, username, wantedPin, ip);
   }
   const hasPin = pinState === "ok" || (await profileHasPin(env, username));
   const profile = await saveProfile(env, username, body || {});

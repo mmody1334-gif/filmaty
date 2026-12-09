@@ -187,12 +187,14 @@ export async function browseTitles(env: Env, p: BrowseParams): Promise<BrowseOut
 
   let results: any[] = [];
   let totalPages = 0;
+  let fetchOk = false;
   try {
     const [res, enRes] = await Promise.all([
       fetch(browseUrl(env, p), { signal: AbortSignal.timeout(10000) }),
       fetch(browseUrl(env, p, "en-US"), { signal: AbortSignal.timeout(10000) }).catch(() => null),
     ]);
     if (res.ok) {
+      fetchOk = true;
       const data = (await res.json().catch(() => null)) as any;
       const enData = enRes && enRes.ok ? ((await enRes.json().catch(() => null)) as any) : null;
       results = (data?.results || []).map((r: any) => ({ ...r, media_type: p.type }));
@@ -204,10 +206,12 @@ export async function browseTitles(env: Env, p: BrowseParams): Promise<BrowseOut
   }
 
   const outcome: BrowseOutcome = { results, total_pages: totalPages };
-  try {
-    await edgePut(key, JSON.stringify(outcome), BROWSE_CACHE_TTL, env.CACHE);
-  } catch {
-    /* ignore */
+  if (fetchOk) {
+    try {
+      await edgePut(key, JSON.stringify(outcome), BROWSE_CACHE_TTL, env.CACHE);
+    } catch {
+      /* ignore */
+    }
   }
   return outcome;
 }

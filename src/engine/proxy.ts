@@ -1,6 +1,20 @@
-import { verifyToken, type MediaPayload } from "./token.ts";
+import { signToken, verifyToken, type MediaPayload } from "./token.ts";
 
 export async function handleStreamProxy(request: Request, secret: string): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "*",
+        "access-control-allow-methods": "GET, HEAD, OPTIONS",
+      },
+    });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method Not Allowed", { status: 405 });
+  }
+
   const url = new URL(request.url);
   const token = url.searchParams.get("t");
   if (!token) {
@@ -12,7 +26,17 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
     return new Response("Invalid or expired stream token", { status: 403 });
   }
 
-  const targetUrl = payload.u;
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(payload.u);
+  } catch {
+    return new Response("Invalid target URL", { status: 400 });
+  }
+  if (parsedTarget.protocol !== "http:" && parsedTarget.protocol !== "https:") {
+    return new Response("Unsupported target URL scheme", { status: 400 });
+  }
+
+  const targetUrl = parsedTarget.href;
   const upstreamHeaders: Record<string, string> = {
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -36,14 +60,22 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
       method: request.method,
       headers: upstreamHeaders,
       redirect: "follow",
+      signal: AbortSignal.timeout(25000),
     });
 
     const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
     const isM3u8 = payload.k === "hls" || targetUrl.includes(".m3u8") || contentType.includes("mpegurl");
 
-    if (isM3u8 && upstream.ok) {
+    if (isM3u8 && upstream.ok && request.method === "GET") {
       const playlistText = await upstream.text();
-      const rewritten = rewriteHlsPlaylist(playlistText, targetUrl, url.origin, secret);
+      const rewritten = await rewriteHlsPlaylist(
+        playlistText,
+        targetUrl,
+        url.origin,
+        secret,
+        payload.r,
+        payload.n,
+      );
       return new Response(rewritten, {
         status: 200,
         headers: {
@@ -61,6 +93,7 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
     // Error responses are plain text, carry no content-disposition, and
     // keep the upstream status (or 502 when it is not a valid HTTP error).
     if (!upstream.ok) {
+      await upstream.body?.cancel().catch(() => {});
       return new Response(`Upstream error: HTTP ${upstream.status}`, {
         status: upstream.status,
         headers: {
@@ -97,7 +130,11 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
     // Force a file download when requested (?dl=1). Range support above is
     // untouched, so interrupted downloads can still resume.
     if (url.searchParams.get("dl") === "1") {
-      const safe = (payload.n || "filmaty").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 120);
+      const safe = (payload.n || "filmaty")
+        .replace(/[\x00-\x1F\x7F]+/g, " ")
+        .replace(/[\\/:*?"<>|]+/g, " ")
+        .trim()
+        .slice(0, 120) || "filmaty";
       // The ASCII fallback used to be the constant "filmaty.mp4" for
       // every file; now it carries the real name when it is ASCII-safe
       // (Latin titles), while filename* carries the full Unicode name.
@@ -108,7 +145,11 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
       );
     }
 
-    return new Response(upstream.body, {
+    const nullBodyStatus = upstream.status === 204 || upstream.status === 304;
+    if (nullBodyStatus) {
+      await upstream.body?.cancel().catch(() => {});
+    }
+    return new Response(nullBodyStatus ? null : upstream.body, {
       status: upstream.status,
       headers: responseHeaders,
     });
@@ -117,36 +158,36 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
   }
 }
 
-function rewriteHlsPlaylist(
+export async function rewriteHlsPlaylist(
   playlist: string,
   originalUrl: string,
   proxyOrigin: string,
   secret: string,
-): string {
+  referer?: string,
+  title = "filmaty",
+): Promise<string> {
   const base = new URL(originalUrl);
-  return playlist
-    .split("\n")
-    .map((line) => {
+  const exp = Math.floor(Date.now() / 1000) + 14400;
+  const lines = playlist.split("\n");
+  const out = await Promise.all(
+    lines.map(async (line) => {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) {
         // Rewrite URI in tags like #EXT-X-KEY:METHOD=AES-128,URI="..."
         if (trimmed.startsWith("#EXT-X-KEY") && trimmed.includes('URI="')) {
-          return trimmed.replace(/URI="([^"]+)"/, (_, uri) => {
-            const abs = new URL(uri, base).href;
-            return `URI="${proxyOrigin}/stream?t=${encodeURIComponent(createQuickToken(abs, secret))}"`;
-          });
+          const m = trimmed.match(/URI="([^"]+)"/);
+          if (m) {
+            const abs = new URL(m[1], base).href;
+            const tok = await signToken({ u: abs, r: referer, n: title, k: "hls", e: exp }, secret);
+            return trimmed.replace(/URI="([^"]+)"/, `URI="${proxyOrigin}/stream?t=${encodeURIComponent(tok)}"`);
+          }
         }
         return line;
       }
       const absUrl = new URL(trimmed, base).href;
-      return `${proxyOrigin}/stream?t=${encodeURIComponent(createQuickToken(absUrl, secret))}`;
-    })
-    .join("\n");
-}
-
-function createQuickToken(targetUrl: string, secret: string): string {
-  // Simple synchronous HMAC or fallback for segment lines
-  const data = JSON.stringify({ u: targetUrl, k: "hls", e: Math.floor(Date.now() / 1000) + 14400 });
-  const b64 = btoa(data).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${b64}.hls`;
+      const tok = await signToken({ u: absUrl, r: referer, n: title, k: "hls", e: exp }, secret);
+      return `${proxyOrigin}/stream?t=${encodeURIComponent(tok)}`;
+    }),
+  );
+  return out.join("\n");
 }

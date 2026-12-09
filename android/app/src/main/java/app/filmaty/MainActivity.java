@@ -1,5 +1,6 @@
 package app.filmaty;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -12,6 +13,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -32,6 +34,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -152,7 +155,7 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setSupportMultipleWindows(true); // onCreateWindow below refuses every popup
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setUserAgentString(s.getUserAgentString() + " FilmatyApp/" + versionName());
 
         CookieManager.getInstance().setAcceptCookie(true);
@@ -165,11 +168,12 @@ public class MainActivity extends Activity {
 
         String start = HOME;
         Intent intent = getIntent();
-        if (intent != null && intent.getData() != null && APP_HOST.equals(intent.getData().getHost())) {
+        if (intent != null && isTrustedAppUri(intent.getData())) {
             start = intent.getData().toString();
         }
-        if (savedInstanceState != null) web.restoreState(savedInstanceState);
-        else web.loadUrl(start);
+        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
+            web.loadUrl(start);
+        }
 
         checkForAppUpdate();
     }
@@ -234,10 +238,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    static boolean isTrustedAppUri(Uri u) {
+        return u != null
+                && "https".equalsIgnoreCase(u.getScheme())
+                && APP_HOST.equalsIgnoreCase(u.getHost());
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getData() != null && APP_HOST.equals(intent.getData().getHost())) {
+        if (intent != null && isTrustedAppUri(intent.getData()) && web != null) {
             web.loadUrl(intent.getData().toString());
         }
     }
@@ -245,12 +255,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web != null) web.saveState(out);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (web != null) web.onResume();
+        DownloadQueue.pump(this);
         updateDownloadsBadge();
         badgeHandler.postDelayed(badgeTick, 2000);
     }
@@ -259,7 +271,19 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         badgeHandler.removeCallbacks(badgeTick);
+        if (web != null && !(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) {
+            web.onPause();
+        }
         CookieManager.getInstance().flush();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) {
+            if (customView != null) exitFullscreen();
+            if (web != null) web.onPause();
+        }
     }
 
     @Override
@@ -269,6 +293,15 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         badgeHandler.removeCallbacks(badgeTick);
+        exitFullscreen();
+        if (web != null) {
+            if (root != null) root.removeView(web);
+            web.stopLoading();
+            web.setWebChromeClient(null);
+            web.setWebViewClient(new WebViewClient());
+            web.destroy();
+            web = null;
+        }
         super.onDestroy();
     }
 
@@ -281,7 +314,17 @@ public class MainActivity extends Activity {
             return;
         }
         if (web != null) {
+            final boolean[] handled = {false};
+            final Runnable fallback = () -> {
+                if (handled[0] || isFinishing() || isDestroyed()) return;
+                handled[0] = true;
+                handleDefaultBack();
+            };
+            badgeHandler.postDelayed(fallback, 500);
             web.evaluateJavascript("window.__filmatyHandleBack ? window.__filmatyHandleBack() : false", value -> {
+                badgeHandler.removeCallbacks(fallback);
+                if (handled[0] || isFinishing() || isDestroyed()) return;
+                handled[0] = true;
                 if ("true".equals(value)) return;
                 handleDefaultBack();
             });
@@ -387,31 +430,39 @@ public class MainActivity extends Activity {
     // Media downloads go through DownloadQueue: one at a time by default
     // (adjustable in the downloads screen), the rest wait in line.
     private void download(String url, String ua, String disposition, String mime) {
-        if (url == null || !url.startsWith("http")) return;
+        if (url == null || !url.startsWith("https://")) return;
         if (url.endsWith(".apk") || url.contains("github.com")) {
             // The app-update APK skips the queue.
             downloadNow(url, ua, disposition, mime);
             return;
         }
-        String name = URLUtil.guessFileName(url, disposition, mime);
-        DownloadQueue.enqueue(this, name, url, ua, mime, HOME);
+        String name = DownloadQueue.sanitizeFileName(URLUtil.guessFileName(url, disposition, mime));
+        String referer = isTrustedAppUri(Uri.parse(url)) ? HOME : "";
+        DownloadQueue.enqueue(this, name, url, ua, mime, referer);
         updateDownloadsBadge();
         Toast.makeText(this, "⬇️ اتضاف لقائمة التحميل: " + name, Toast.LENGTH_SHORT).show();
     }
 
     private void downloadNow(String url, String ua, String disposition, String mime) {
         try {
-            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
-            String name = URLUtil.guessFileName(url, disposition, mime);
+            Uri uri = Uri.parse(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return;
+            DownloadManager.Request r = new DownloadManager.Request(uri);
+            String name = DownloadQueue.sanitizeFileName(URLUtil.guessFileName(url, disposition, mime));
             r.setTitle(name);
             r.setDescription("فيلماتي");
             r.setMimeType(mime);
             r.addRequestHeader("User-Agent", ua);
             String cookies = CookieManager.getInstance().getCookie(url);
             if (cookies != null) r.addRequestHeader("Cookie", cookies);
-            if (APP_HOST.equals(Uri.parse(url).getHost())) r.addRequestHeader("Referer", HOME);
+            if (isTrustedAppUri(uri)) r.addRequestHeader("Referer", HOME);
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            if (Build.VERSION.SDK_INT <= 28
+                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+            } else {
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            }
             ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
             Toast.makeText(this, "⬇️ بدأ التحميل: " + name, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
@@ -450,12 +501,15 @@ public class MainActivity extends Activity {
     private class Client extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-            if (!req.isForMainFrame()) return false;
             Uri u = req.getUrl();
-            String scheme = u.getScheme() == null ? "" : u.getScheme();
-            if (APP_HOST.equals(u.getHost())) return false;
-            if (scheme.equals("intent") || scheme.equals("market")) return true; // ad redirects
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            if (scheme.equals("intent") || scheme.equals("market")
+                    || scheme.equals("javascript") || scheme.equals("file") || scheme.equals("data")) {
+                return true;
+            }
             if (isAdHost(u.getHost())) return true;
+            if (!req.isForMainFrame()) return false;
+            if (isTrustedAppUri(u)) return false;
             // Anything else leaving the site: only on a real tap, and in the
             // phone's browser (Telegram, GitHub, ...). Script-driven
             // redirects (the classic ad hijack) are dropped.
@@ -479,13 +533,48 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (isFinishing() || isDestroyed()) return true;
+            exitFullscreen();
+            if (web != null && root != null) {
+                root.removeView(web);
+                web.destroy();
+                web = new WebView(MainActivity.this);
+                web.setBackgroundColor(Color.parseColor("#0c0a08"));
+                root.addView(web, 0, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                WebSettings ws = web.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setDatabaseEnabled(true);
+                ws.setMediaPlaybackRequiresUserGesture(false);
+                ws.setLoadWithOverviewMode(true);
+                ws.setUseWideViewPort(true);
+                ws.setSupportZoom(false);
+                ws.setJavaScriptCanOpenWindowsAutomatically(false);
+                ws.setSupportMultipleWindows(true);
+                ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                ws.setUserAgentString(ws.getUserAgentString() + " FilmatyApp/" + versionName());
+                web.setWebViewClient(new Client());
+                web.setWebChromeClient(new Chrome());
+                web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
+                        download(url, userAgent, contentDisposition, mimeType));
+                web.loadUrl(HOME);
+            }
+            return true;
+        }
+
+        @Override
         public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
             if (!req.isForMainFrame()) return;
+            Uri u = req.getUrl();
+            String retryUrl = isTrustedAppUri(u) ? u.toString() : HOME;
+            String safeRetry = retryUrl.replace("'", "%27").replace("\"", "%22").replace("<", "%3C").replace(">", "%3E");
             String html = "<html dir='rtl'><body style='background:#0c0a08;color:#eee;font-family:sans-serif;"
                     + "display:flex;flex-direction:column;align-items:center;justify-content:center;height:90vh;text-align:center'>"
                     + "<div style='font-size:48px'>📡</div><h2>مفيش اتصال بالإنترنت</h2>"
                     + "<p style='color:#aaa'>اتأكد من النت وجرب تاني</p>"
-                    + "<button onclick=\"location.href='" + HOME + "'\" style='background:#f0a32b;color:#fff;border:0;"
+                    + "<button onclick=\"location.href='" + safeRetry + "'\" style='background:#f0a32b;color:#fff;border:0;"
                     + "border-radius:8px;padding:12px 28px;font-size:16px;font-weight:bold'>إعادة المحاولة</button></body></html>";
             view.loadDataWithBaseURL(HOME, html, "text/html", "utf-8", null);
         }

@@ -1,0 +1,176 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import worker from "../src/index.ts";
+import { signToken, verifyToken } from "../src/engine/token.ts";
+import { handleStreamProxy, rewriteHlsPlaylist } from "../src/engine/proxy.ts";
+import { handleTelegramUpdate } from "../src/telegram/handlers.ts";
+import { renderPlayerHtml } from "../src/player/html.ts";
+
+const SECRET = "test-secret-key-at-least-32-characters-long";
+const BASE = "https://filmaty.hudhaifa-bio.workers.dev";
+
+test("HLS playlist rewriting produces HMAC tokens verified by verifyToken and preserves Referer", async () => {
+  const m3u8 = [
+    "#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/key.bin"',
+    "#EXTINF:6.0,",
+    "seg-001.ts",
+    "",
+  ].join("\n");
+
+  const rewritten = await rewriteHlsPlaylist(
+    m3u8,
+    "https://cdn.example.com/hls/master.m3u8",
+    BASE,
+    SECRET,
+    "https://ref.example.com/watch",
+    "Test Movie",
+  );
+
+  const tokens = [...rewritten.matchAll(/\/stream\?t=([^"\s]+)/g)].map((m) =>
+    decodeURIComponent(m[1]),
+  );
+  assert.equal(tokens.length, 2, "expected key URI and segment URI to be tokenized");
+  assert.ok(!tokens[0].endsWith(".hls") && !tokens[1].endsWith(".hls"));
+
+  const keyPayload = await verifyToken(tokens[0], SECRET);
+  assert.equal(keyPayload?.u, "https://cdn.example.com/key.bin");
+  assert.equal(keyPayload?.r, "https://ref.example.com/watch");
+
+  const segPayload = await verifyToken(tokens[1], SECRET);
+  assert.equal(segPayload?.u, "https://cdn.example.com/hls/seg-001.ts");
+  assert.equal(segPayload?.r, "https://ref.example.com/watch");
+});
+
+test("stream proxy rejects non-GET/HEAD methods and non-HTTP(S) schemes", async () => {
+  const tok = await signToken(
+    { u: "file:///etc/passwd", n: "bad", k: "mp4", e: Math.floor(Date.now() / 1000) + 3600 },
+    SECRET,
+  );
+  const badMethod = await handleStreamProxy(
+    new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`, { method: "POST" }),
+    SECRET,
+  );
+  assert.equal(badMethod.status, 405);
+
+  const badScheme = await handleStreamProxy(
+    new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`, { method: "GET" }),
+    SECRET,
+  );
+  assert.equal(badScheme.status, 400);
+});
+
+test("handleCallbackQuery enforces OWNER_IDS", async () => {
+  const calls: Array<{ method: string; body: any }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: any, init?: any) => {
+    const url = String(input);
+    const method = url.split("/").pop() || "";
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    calls.push({ method, body });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+  };
+  try {
+    const env = {
+      BOT_TOKEN: "123:ABC",
+      SIGNING_SECRET: SECRET,
+      OWNER_IDS: "111222333",
+    } as any;
+
+    await handleTelegramUpdate(
+      {
+        callback_query: {
+          id: "cb1",
+          from: { id: 999888777 },
+          data: "cmd:archive",
+          message: { chat: { id: 999888777 }, message_id: 10 },
+        },
+      },
+      env,
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "answerCallbackQuery");
+    assert.equal(calls[0].body.show_alert, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("renderPlayerHtml rejects javascript: embed URLs and places src on <video>", () => {
+  const embedHtml = renderPlayerHtml({
+    title: "XSS Test",
+    streamUrl: "javascript:alert(1)",
+    kind: "embed",
+  });
+  assert.ok(!embedHtml.includes("javascript:alert(1)"), "must strip javascript: scheme");
+
+  const mp4Html = renderPlayerHtml({
+    title: "Direct Fallback",
+    streamUrl: "https://worker.test/stream?t=abc",
+    directUrl: "https://cdn.example.com/video.mp4",
+    kind: "mp4",
+  });
+  assert.ok(mp4Html.includes('<video id="videoPlayer" src="https://cdn.example.com/video.mp4"'));
+  assert.ok(!mp4Html.includes("<source src="), "must set src directly on <video> so error events fire");
+});
+
+test("Tv/index.html checks data.locked and Tv/remote/index.html passes type on top tab", () => {
+  const tvHtml = readFileSync(join(process.cwd(), "Tv", "index.html"), "utf-8");
+  assert.ok(tvHtml.includes("if (data.locked)"), "Tv/index.html must check data.locked before overwriting stores");
+
+  const remoteHtml = readFileSync(join(process.cwd(), "Tv", "remote", "index.html"), "utf-8");
+  assert.ok(
+    remoteHtml.includes("tab === 'top') loadBrowse({ type: 'movie', sort: 'top_rated'"),
+    "Tv/remote top tab must pass type param",
+  );
+});
+
+test("GET /api/profile accepts X-Filmaty-Pin header and isolates PIN lockouts per IP", async () => {
+  const kv = new Map<string, string>();
+  const env = {
+    SIGNING_SECRET: SECRET,
+    BOT_TOKEN: "t",
+    TMDB_KEY: "k",
+    PUBLIC_BASE: BASE,
+    CACHE: {
+      get: async (k: string) => kv.get(k) ?? null,
+      put: async (k: string, v: string) => void kv.set(k, v),
+      delete: async (k: string) => void kv.delete(k),
+    },
+  } as any;
+
+  await worker.fetch(
+    new Request(`${BASE}/api/profile`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", "cf-connecting-ip": "1.1.1.1" },
+      body: JSON.stringify({ username: "ali", setPin: "4321" }),
+    }),
+    env,
+    {} as any,
+  );
+
+  // Attacker IP hits lockout limit
+  for (let i = 0; i < 8; i++) {
+    await worker.fetch(
+      new Request(`${BASE}/api/profile?u=ali`, {
+        headers: { "cf-connecting-ip": "9.9.9.9", "X-Filmaty-Pin": `100${i}` },
+      }),
+      env,
+      {} as any,
+    );
+  }
+
+  // Legitimate IP with X-Filmaty-Pin still succeeds
+  const okRes = await worker.fetch(
+    new Request(`${BASE}/api/profile?u=ali`, {
+      headers: { "cf-connecting-ip": "1.1.1.1", "X-Filmaty-Pin": "4321" },
+    }),
+    env,
+    {} as any,
+  );
+  const okBody = (await okRes.json()) as any;
+  assert.equal(okBody.locked, undefined);
+  assert.equal(okBody.hasPin, true);
+});

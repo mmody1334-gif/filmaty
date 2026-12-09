@@ -79,7 +79,7 @@ export async function getServerPenalties(env: Env, now = Date.now()): Promise<Re
   const since = Math.floor(now / DAY_MS) - (WINDOW_DAYS - 1);
   try {
     const stmt = db
-      .prepare("SELECT name, SUM(reports) AS n FROM server_reports WHERE day >= ?1 GROUP BY name")
+      .prepare("SELECT name, SUM(reports) AS n FROM server_reports WHERE day >= ?1 GROUP BY name ORDER BY n DESC LIMIT 100")
       .bind(since);
     const res = typeof stmt.all === "function" ? await stmt.all() : null;
     const rows = Array.isArray(res?.results) ? (res!.results as Array<Record<string, unknown>>) : [];

@@ -220,7 +220,7 @@ export class NetflixGlobalProvider implements Provider {
       },
       {
         name: "📱 سيرفر 2Embed (مشغل سريع ومستقر)",
-        url: `https://www.2embed.cc/embedtv/${tmdbId}&s=${s}&e=${e}`,
+        url: `https://www.2embed.cc/embedtv/${tmdbId}?s=${s}&e=${e}`,
         quality: "480p SD",
         kind: "embed",
       },

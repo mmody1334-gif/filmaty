@@ -11,7 +11,6 @@ export const LAB_SERVERS: Record<string, { movie: string; tv: string }> = {
   "2embed.skin": { movie: "https://www.2embed.skin/embed/{id}", tv: "https://www.2embed.skin/embedtv/{id}&s={s}&e={e}" },
   "vidsrc.net": { movie: "https://vidsrc.net/embed/movie?tmdb={id}", tv: "https://vidsrc.net/embed/tv?tmdb={id}&season={s}&episode={e}" },
   "vidsrc.in": { movie: "https://vidsrc.in/embed/movie/{id}", tv: "https://vidsrc.in/embed/tv/{id}/{s}/{e}" },
-  "vidsrc.pm": { movie: "https://vidsrc.pm/embed/movie/{id}", tv: "https://vidsrc.pm/embed/tv/{id}/{s}/{e}" },
   videasy: { movie: "https://player.videasy.net/movie/{id}", tv: "https://player.videasy.net/tv/{id}/{s}/{e}" },
   "embed.su": { movie: "https://embed.su/embed/movie/{id}", tv: "https://embed.su/embed/tv/{id}/{s}/{e}" },
   moviesapi: { movie: "https://moviesapi.club/movie/{id}", tv: "https://moviesapi.club/tv/{id}-{s}-{e}" },
@@ -21,9 +20,13 @@ export const LAB_SERVERS: Record<string, { movie: string; tv: string }> = {
 
 export function labHtml(url: URL): Response {
   const type = url.searchParams.get("type") === "tv" ? "tv" : "movie";
-  const id = String(Number(url.searchParams.get("id")) || (type === "tv" ? 1399 : 157336));
-  const s = String(Number(url.searchParams.get("s")) || 1);
-  const e = String(Number(url.searchParams.get("e")) || 1);
+  const posInt = (raw: string | null, fallback: number) => {
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? String(n) : String(fallback);
+  };
+  const id = posInt(url.searchParams.get("id"), type === "tv" ? 1399 : 157336);
+  const s = posInt(url.searchParams.get("s"), 1);
+  const e = posInt(url.searchParams.get("e"), 1);
   const items = Object.entries(LAB_SERVERS)
     .map(([name, t]) => {
       const src = t[type].replace("{id}", id).replace("{s}", s).replace("{e}", e);

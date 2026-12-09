@@ -8,6 +8,9 @@ export interface MediaPayload {
 }
 
 export async function signToken(payload: MediaPayload, secret: string): Promise<string> {
+  if (!secret) {
+    throw new Error("Missing signing secret");
+  }
   const enc = new TextEncoder();
   const jsonStr = JSON.stringify(payload);
   const dataB64 = base64UrlEncode(enc.encode(jsonStr));
@@ -28,6 +31,7 @@ export async function signToken(payload: MediaPayload, secret: string): Promise<
 
 export async function verifyToken(token: string, secret: string): Promise<MediaPayload | null> {
   try {
+    if (!secret) return null;
     const parts = token.split(".");
     if (parts.length !== 2) return null;
     const [dataB64, sigB64] = parts;

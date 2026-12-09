@@ -81,7 +81,18 @@ export class AppStore {
       await edgePut(key, value, ttlSeconds, this.env?.CACHE);
       return;
     }
-    AppStore.memStore.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
+    const now = Date.now();
+    if (AppStore.memStore.size >= 5000) {
+      for (const [k, v] of AppStore.memStore) {
+        if (v.expiresAt <= now) AppStore.memStore.delete(k);
+      }
+      while (AppStore.memStore.size >= 5000) {
+        const oldest = AppStore.memStore.keys().next().value;
+        if (oldest === undefined) break;
+        AppStore.memStore.delete(oldest);
+      }
+    }
+    AppStore.memStore.set(key, { value, expiresAt: now + ttlSeconds * 1000 });
   }
 
   async get(key: string): Promise<string | null> {

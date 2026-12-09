@@ -87,16 +87,22 @@ export class UniversalEmbedProvider implements Provider {
   }
 
   async getEpisodeSources(episode: Episode): Promise<SourceLink[]> {
+    let titleParam = "";
+    try {
+      const u = new URL(episode.url);
+      const t = u.searchParams.get("title");
+      if (t) titleParam = `title=${encodeURIComponent(t)}&`;
+    } catch {}
     return [
       {
         name: `⚡️ سيرفر Vidplay (1080p - حلقة ${episode.episode})`,
-        url: `https://vidsrc.to/embed/tv?s=${episode.season}&e=${episode.episode}`,
+        url: `https://vidsrc.to/embed/tv?${titleParam}s=${episode.season}&e=${episode.episode}`,
         quality: "1080p",
         kind: "embed",
       },
       {
         name: `🟢 سيرفر Filemoon (720p - حلقة ${episode.episode})`,
-        url: `https://vidsrc.me/embed/tv?s=${episode.season}&e=${episode.episode}`,
+        url: `https://vidsrc.me/embed/tv?${titleParam}s=${episode.season}&e=${episode.episode}`,
         quality: "720p",
         kind: "embed",
       },

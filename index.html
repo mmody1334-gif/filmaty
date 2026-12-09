@@ -1081,6 +1081,7 @@
       return en && en.toLowerCase() !== main ? en : '';
     }
     function escHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+    function safeHttpUrl(u, fallback = '') { const s = String(u || ''); return /^https?:\/\//i.test(s) ? s : fallback; }
     const PLATFORM_LABELS = {
       shahid: '💚 شاهد VIP',
       watchit: '🟠 واتش إت',
@@ -1121,9 +1122,7 @@
       const tv = type === 'tv';
       const defs = [
         ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
-        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
         ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
-        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
       ];
       return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
     }
@@ -1798,16 +1797,18 @@
     const egyptTop10Filter = { netflix: 'all', shahid: 'all', yango: 'all', watchit: 'all' };
 
     function top10PlatformCardHtml(item) {
-      const title = (item.title || item.name || 'بدون عنوان').replace(/"/g, '&quot;');
+      const title = escHtml(item.title || item.name || 'بدون عنوان');
       const date = item.release_date || item.first_air_date || '';
-      const year = date ? date.slice(0, 4) : '';
-      const rating = item.vote_average ? item.vote_average.toFixed(1) : '';
-      const poster = item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster';
+      const year = escHtml(date ? date.slice(0, 4) : '');
+      const ratingNum = Number(item.vote_average);
+      const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : '';
+      const poster = escHtml(item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster');
       const mediaType = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
+      const idNum = Number(item.id) || 0;
       const kind = mediaType === 'tv' ? 'مسلسل' : 'فيلم';
-      const href = cardHref(mediaType, item.id);
+      const href = cardHref(mediaType, idNum);
       return `
-        <a href="${href}" data-media-type="${mediaType}" data-media-id="${item.id}" data-media-title="${title}" class="pcard w-32 sm:w-40 lg:w-44" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${item.id}, '${mediaType}');}">
+        <a href="${href}" data-media-type="${mediaType}" data-media-id="${idNum}" data-media-title="${title}" class="pcard w-32 sm:w-40 lg:w-44" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${idNum}, '${mediaType}');}">
           <div class="relative aspect-[2/3] bg-neutral-900 overflow-hidden pointer-events-none">
             <img src="${poster}" alt="${title}" loading="lazy" draggable="false" class="w-full h-full object-cover pointer-events-none select-none" />
             <span class="top10-ribbon">TOP 10</span>
@@ -2090,19 +2091,21 @@
     }
 
     function homeCardHtml(item, rankNum = 0) {
-      const title = (item.title || item.name || 'بدون عنوان').replace(/"/g, '&quot;');
+      const title = escHtml(item.title || item.name || 'بدون عنوان');
       const date = item.release_date || item.first_air_date || '';
-      const year = date ? date.slice(0, 4) : '';
-      const rating = item.vote_average ? item.vote_average.toFixed(1) : '';
-      const poster = item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster';
+      const year = escHtml(date ? date.slice(0, 4) : '');
+      const ratingNum = Number(item.vote_average);
+      const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : '';
+      const poster = escHtml(item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster');
       const mediaType = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
+      const idNum = Number(item.id) || 0;
       const kind = mediaType === 'tv' ? 'مسلسل' : 'فيلم';
-      const href = cardHref(mediaType, item.id);
+      const href = cardHref(mediaType, idNum);
       const rank = rankNum > 0
         ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#e50914] text-white text-[11px] font-black shadow pointer-events-none">#${rankNum}</span>`
         : '';
       return `
-        <a href="${href}" data-media-type="${mediaType}" data-media-id="${item.id}" data-media-title="${title}" class="pcard w-32 sm:w-40 lg:w-44" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${item.id}, '${mediaType}');}">
+        <a href="${href}" data-media-type="${mediaType}" data-media-id="${idNum}" data-media-title="${title}" class="pcard w-32 sm:w-40 lg:w-44" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${idNum}, '${mediaType}');}">
           <div class="relative aspect-[2/3] bg-neutral-900 overflow-hidden pointer-events-none">
             <img src="${poster}" alt="${title}" loading="lazy" draggable="false" class="w-full h-full object-cover pointer-events-none select-none" />
             ${rank}
@@ -2135,12 +2138,16 @@
 
     function continueCardHtml(entry) {
       const pct = entry.d > 0 ? Math.min(100, Math.round((entry.t / entry.d) * 100)) : 0;
-      const poster = entry.poster || 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster';
-      const epLabel = entry.type === 'tv' ? ` • حلقة ${entry.e}` : '';
-      const title = (entry.title || 'بدون عنوان').replace(/"/g, '&quot;');
-      const href = cardHref(entry.type, entry.id, entry.s, entry.e);
+      const poster = escHtml(safeHttpUrl(entry.poster, 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster'));
+      const etype = entry.type === 'tv' ? 'tv' : 'movie';
+      const eid = Number(entry.id) || 0;
+      const es = Number(entry.s) || 0;
+      const ee = Number(entry.e) || 0;
+      const epLabel = etype === 'tv' ? ` • حلقة ${ee}` : '';
+      const title = escHtml(entry.title || 'بدون عنوان');
+      const href = cardHref(etype, eid, es, ee);
       return `
-        <a href="${href}" class="block group cursor-pointer shrink-0 w-36 sm:w-44 bg-[#181818] rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-400 sm:hover:scale-[1.03] transition duration-200" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openContinueEntry('${entry.type}', ${entry.id}, ${entry.s}, ${entry.e});}">
+        <a href="${href}" class="block group cursor-pointer shrink-0 w-36 sm:w-44 bg-[#181818] rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-400 sm:hover:scale-[1.03] transition duration-200" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openContinueEntry('${etype}', ${eid}, ${es}, ${ee});}">
           <div class="relative aspect-[2/3] bg-neutral-900 overflow-hidden pointer-events-none">
             <img src="${poster}" alt="${title}" loading="lazy" draggable="false" class="w-full h-full object-cover pointer-events-none select-none" />
             <span class="absolute bottom-0 right-0 left-0 h-1.5 bg-black/75"><span class="block h-full bg-[#e50914]" style="width:${pct}%"></span></span>
@@ -2333,15 +2340,16 @@
         <p class="px-4 pt-3 pb-1 text-[11px] font-extrabold text-slate-400">${title}</p>
         ${items.map((it) => {
           if (isRecent) {
-            const q = String(it).replace(/"/g, '&quot;');
+            const q = escHtml(String(it));
             return `<button class="suggest-item w-full text-right px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 transition flex items-center gap-2" data-query="${q}"><span>🕘</span><span class="truncate">${q}</span></button>`;
           }
-          const name = (it.title || it.name || 'بدون عنوان').replace(/"/g, '&quot;');
+          const name = escHtml(it.title || it.name || 'بدون عنوان');
           const date = it.release_date || it.first_air_date || '';
-          const year = date ? date.slice(0, 4) : '';
-          const type = it.media_type || (it.name ? 'tv' : 'movie');
+          const year = escHtml(date ? date.slice(0, 4) : '');
+          const type = it.media_type === 'tv' || (!it.media_type && it.name) ? 'tv' : 'movie';
           const kind = type === 'tv' ? 'مسلسل' : 'فيلم';
-          return `<a href="${cardHref(type, it.id)}" class="suggest-item block w-full text-right px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 transition flex items-center justify-between gap-2" data-id="${it.id}" data-type="${type}"><span class="truncate">${name}</span><span class="text-[11px] text-slate-400 shrink-0">${kind} ${year}</span></a>`;
+          const idNum = Number(it.id) || 0;
+          return `<a href="${cardHref(type, idNum)}" class="suggest-item block w-full text-right px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 transition flex items-center justify-between gap-2" data-id="${idNum}" data-type="${type}"><span class="truncate">${name}</span><span class="text-[11px] text-slate-400 shrink-0">${kind} ${year}</span></a>`;
         }).join('')}
       `;
       searchSuggest.classList.remove('hidden');
@@ -3024,24 +3032,27 @@
 
       mediaGrid.innerHTML = items.map(item => {
         const rawTitle = item.title || item.name || 'بدون عنوان';
-        const safeTitle = rawTitle.replace(/"/g, '&quot;');
+        const safeTitle = escHtml(rawTitle);
         const date = item.release_date || item.first_air_date || '';
-        const year = date ? date.slice(0, 4) : '';
-        const rating = item.vote_average ? item.vote_average.toFixed(1) : '7.5';
+        const year = escHtml(date ? date.slice(0, 4) : '');
+        const ratingNum = Number(item.vote_average);
+        const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : '7.5';
         // Provider-only entries carry a full poster URL and a provider link
         // (no TMDB id): prefer the full URL, and open the provider page.
-        const poster = item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster');
-        const mediaType = item.media_type || (item.name ? 'tv' : 'movie');
+        const poster = escHtml(safeHttpUrl(item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : ''), 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster'));
+        const mediaType = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
+        const idNum = Number(item.id) || 0;
         const kind = mediaType === 'tv' ? 'مسلسل' : 'فيلم';
-        const href = item.providerUrl ? item.providerUrl : cardHref(mediaType, item.id);
+        const safeProvUrl = item.providerUrl ? safeHttpUrl(item.providerUrl, '#') : '';
+        const href = item.providerUrl ? escHtml(safeProvUrl) : cardHref(mediaType, idNum);
         const linkAttrs = item.providerUrl
-          ? `href="${href}" target="_blank" rel="noopener"`
-          : `href="${href}" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${item.id}, '${mediaType}');}"`;
+          ? `href="${href}" target="_blank" rel="noopener noreferrer"`
+          : `href="${href}" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${idNum}, '${mediaType}');}"`;
         const metaRight = item.provider
-          ? `<span class="text-blue-400 font-semibold">${item.provider} ↗</span>`
+          ? `<span class="text-blue-400 font-semibold">${escHtml(item.provider)} ↗</span>`
           : `<span>${year ? kind : ''}</span>`;
 
-        const dataAttrs = item.providerUrl ? '' : ` data-media-type="${mediaType}" data-media-id="${item.id}" data-media-title="${safeTitle}"`;
+        const dataAttrs = item.providerUrl ? '' : ` data-media-type="${mediaType}" data-media-id="${idNum}" data-media-title="${safeTitle}"`;
         return `
           <a ${linkAttrs}${dataAttrs} class="block group cursor-pointer bg-[#181818] rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-400 sm:hover:scale-[1.03] transition duration-200">
             <div class="relative aspect-[2/3] bg-neutral-900 overflow-hidden pointer-events-none">
@@ -3914,7 +3925,7 @@
       }
       armAutoNext();
     });
-    document.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', () => {
       trackProgress(true);
       syncProfileToCloud(true);
     });
@@ -3929,7 +3940,7 @@
       syncProfileToCloud(true);
     });
     window.addEventListener('message', (ev) => {
-      if (!ev || !ev.origin || !/embedwave|vidzee/.test(ev.origin)) return;
+      if (!ev || !ev.origin || !/^https:\/\/([a-z0-9-]+\.)*(embedwave|vidzee)\.[a-z]{2,}$/i.test(ev.origin)) return;
       let payload = ev.data;
       if (typeof payload === 'string') {
         try { payload = JSON.parse(payload); } catch (e) { return; }
@@ -5494,7 +5505,10 @@
     async function pullProfileFromCloud(username) {
       if (!username) return;
       try {
-        const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}&p=${pinOf(username)}`);
+        const pin = pinOf(username);
+        const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+          headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+        });
         const data = await res.json().catch(() => null);
         if (!data || !data.ok || username !== activeUser) return;
         if (data.locked) {
@@ -5528,7 +5542,9 @@
       const pin = pinValid ? pinTyped : pinOf(username);
       let pre = null;
       try {
-        const r0 = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}&p=${pin}`);
+        const r0 = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+          headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+        });
         pre = await r0.json().catch(() => null);
       } catch (e) {}
       if (pre && pre.ok) {
@@ -5568,7 +5584,9 @@
         }
         let syncedProfile = null;
         try {
-          const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}&p=${pin}`);
+          const res = await fetch(`${API_BASE}/api/profile?u=${encodeURIComponent(username)}`, {
+            headers: pin ? { 'X-Filmaty-Pin': pin } : {},
+          });
           const data = await res.json().catch(() => null);
           const localSnap = readLocalUserSnapshot(username);
           if (data && data.ok) {
@@ -6082,9 +6100,10 @@ document.querySelectorAll('#fmDock button').forEach(function(b){b.addEventListen
  function spot(){
   var w=$('fmSpotWrap'),el=$('fmSpot');if(!w||!el||typeof heroItems==='undefined'||heroItems.length<2)return;
   var IB=(typeof IMG_BASE!=='undefined'?IMG_BASE:'https://image.tmdb.org/t/p/w500').replace(/w\d+$/,'w780');
-  var arr=heroItems.slice(1,4);
-  el.innerHTML=arr.map(function(it,k){var t=it.media_type==='tv'||(!it.media_type&&it.name)?'tv':'movie';var ti=(it.title||it.name||'').replace(/</g,'&lt;');var yr=(it.release_date||it.first_air_date||'').slice(0,4);
-   return '<div class="fm-tile'+(k===0?' big':'')+'" role="button" tabindex="0" data-id="'+it.id+'" data-t="'+t+'"><img loading="lazy" alt="" src="'+IB+it.backdrop_path+'"><span class="fm-go">▶</span><div class="fm-t"><span>'+(t==='tv'?'مسلسل':'فيلم')+(yr?' • '+yr:'')+(it.vote_average?' • ★ '+it.vote_average.toFixed(1):'')+'</span><b>'+ti+'</b></div></div>'}).join('');
+  var arr=heroItems.slice(1).filter(function(it){return it&&it.backdrop_path;}).slice(0,3);
+  if(!arr.length)return;
+  el.innerHTML=arr.map(function(it,k){var t=it.media_type==='tv'||(!it.media_type&&it.name)?'tv':'movie';var ti=escHtml(it.title||it.name||'');var yr=(it.release_date||it.first_air_date||'').slice(0,4);
+   return '<div class="fm-tile'+(k===0?' big':'')+'" role="button" tabindex="0" data-id="'+(Number(it.id)||0)+'" data-t="'+t+'"><img loading="lazy" alt="" src="'+escHtml(IB+it.backdrop_path)+'"><span class="fm-go">▶</span><div class="fm-t"><span>'+(t==='tv'?'مسلسل':'فيلم')+(yr?' • '+yr:'')+(it.vote_average?' • ★ '+it.vote_average.toFixed(1):'')+'</span><b>'+ti+'</b></div></div>'}).join('');
   el.querySelectorAll('.fm-tile').forEach(function(x){var go=function(){openDetails(+x.dataset.id,x.dataset.t)};x.onclick=go;x.onkeydown=function(e){if(e.key==='Enter')go()}});
   w.classList.remove('hidden');
  }

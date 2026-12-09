@@ -108,18 +108,12 @@ test("TV page seeks with number keys: 1 back 10s, 3 forward 10s (native player o
   assert.ok(tv.includes("المشغّل المباشر فقط"), "TV page must say seeking is native-player only on embeds");
 });
 
-test("lowercase tv/ forwards to the Tv/ page (GitHub Pages URLs are case-sensitive)", () => {
-  const lowerPath = join(process.cwd(), "tv", "index.html");
-  assert.ok(existsSync(lowerPath), "tv/index.html must exist");
-  // On case-insensitive filesystems (Windows/macOS), tv/index.html and Tv/index.html
-  // map to the same path on disk; read the lowercase blob from Git HEAD in that case.
-  const sameDiskFile =
-    existsSync(tvPath) && realpathSync.native(lowerPath) === realpathSync.native(tvPath);
-  const lower = sameDiskFile
-    ? execFileSync("git", ["show", "HEAD:tv/index.html"], { encoding: "utf-8" })
-    : readFileSync(lowerPath, "utf-8");
-  assert.ok(lower.includes("../Tv/"), "lowercase tv/ must forward to ../Tv/");
-  assert.ok(lower.includes("location.replace"), "lowercase tv/ must redirect with JS as well as meta refresh");
+test("lowercase tv/ is not a git case-collision and Pages/Worker forward tv/ to Tv/", () => {
+  const tracked = execFileSync("git", ["ls-files", "tv/index.html"], { encoding: "utf-8" }).trim();
+  assert.equal(tracked, "", "tv/index.html must not be tracked alongside Tv/index.html");
+  const pagesYml = readFileSync(join(process.cwd(), ".github", "workflows", "deploy-pages.yml"), "utf-8");
+  assert.ok(pagesYml.includes("_site/tv/index.html"), "deploy-pages.yml must generate _site/tv/index.html redirect");
+  assert.ok(pagesYml.includes("location.replace('../Tv/'"), "Pages tv/ redirect must forward to ../Tv/");
 });
 
 const remotePath = join(process.cwd(), "Tv", "remote", "index.html");

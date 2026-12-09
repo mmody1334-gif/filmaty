@@ -28,10 +28,32 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
+      - name: Stage public GitHub Pages site
+        run: |
+          rm -rf _site
+          mkdir -p _site/tv
+          cp index.html manifest.json sw.js _site/
+          cp -r icons Tv _site/
+          cat <<'EOF' > _site/tv/index.html
+          <!DOCTYPE html>
+          <html lang="ar" dir="rtl">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <meta http-equiv="refresh" content="0; url=../Tv/">
+            <title>فيلماتي 📺 وضع التلفزيون</title>
+            <script>location.replace('../Tv/' + location.search + location.hash);</script>
+          </head>
+          <body>
+            <p><a href="../Tv/">اضغط هنا لفتح وضع التلفزيون</a></p>
+          </body>
+          </html>
+          EOF
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
+          path: '_site'
 
       - name: Deploy to GitHub Pages
         id: deployment

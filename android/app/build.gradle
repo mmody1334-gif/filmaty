@@ -14,8 +14,8 @@ android {
         versionName "1.${project.findProperty('versionCode') ?: '0'}"
     }
     signingConfigs {
-        release {
-            if (ksFile.exists()) {
+        if (ksFile.exists()) {
+            release {
                 storeFile ksFile
                 storePassword ksPass
                 keyAlias 'filmaty'
@@ -26,7 +26,11 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig ksFile.exists() ? signingConfigs.release : signingConfigs.debug
+            if (ksFile.exists()) {
+                signingConfig signingConfigs.release
+            } else if (project.hasProperty('allowDebugReleaseSigning')) {
+                signingConfig signingConfigs.debug
+            }
         }
     }
     compileOptions {

@@ -132,9 +132,14 @@
 
   <script>
     const API_BASE = 'https://filmaty.hudhaifa-bio.workers.dev';
-    const TMDB_KEY = '15d2ea6d0dc1d476efbca3eba2b9bbfb';
-    const TMDB_BASE = 'https://api.themoviedb.org/3';
-    const IMG_BASE = 'https://image.tmdb.org/t/p/w500';
+    const IMG_BASE = `${API_BASE}/img/w500`;
+    function escHtml(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function safeImgUrl(u) {
+      const s = String(u ?? '');
+      return /^https?:\/\//i.test(s) ? s : 'https://placehold.co/300x450/161e2e/94a3b8?text=No+Poster';
+    }
 
     const params = new URLSearchParams(location.search);
     let session = (params.get('s') || '').trim().toUpperCase();
@@ -237,14 +242,16 @@
       remoteGridWrap.classList.remove('hidden');
     }
     function cardHtml(item) {
-      const title = item.title || item.name || 'بدون عنوان';
+      const title = escHtml(item.title || item.name || 'بدون عنوان');
       const date = item.release_date || item.first_air_date || '';
-      const year = date ? date.slice(0, 4) : '';
-      const rating = item.vote_average ? item.vote_average.toFixed(1) : '7.5';
-      const poster = item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/161e2e/94a3b8?text=No+Poster');
-      const type = item.media_type || (item.name ? 'tv' : 'movie');
+      const year = escHtml(date ? date.slice(0, 4) : '');
+      const ratingNum = Number(item.vote_average);
+      const rating = escHtml(Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : '7.5');
+      const poster = escHtml(safeImgUrl(item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : '')));
+      const type = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
+      const idNum = Number(item.id) || 0;
       return `
-        <div class="remote-card cursor-pointer bg-brand-card rounded-2xl overflow-hidden border border-brand-border active:border-red-500" data-id="${item.id}" data-type="${type}">
+        <div class="remote-card cursor-pointer bg-brand-card rounded-2xl overflow-hidden border border-brand-border active:border-red-500" data-id="${idNum}" data-type="${type}">
           <div class="relative aspect-[2/3] bg-slate-900 overflow-hidden">
             <img src="${poster}" alt="${title}" loading="lazy" class="w-full h-full object-cover">
             <span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-amber-400 text-[11px] font-extrabold">⭐ ${rating}</span>
@@ -293,6 +300,7 @@
       try {
         const qs = new URLSearchParams(params);
         const res = await fetch(`${API_BASE}/api/browse?${qs.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const items = data.results || [];
         remoteGridCount.innerText = `${items.length} عمل`;
@@ -342,7 +350,7 @@
         else if (tab === 'movie-en') loadBrowse({ type: 'movie', lang: 'en', origin: 'US', sort: 'popular', page: '1' }, '🇺🇸 أفلام إنجليزي');
         else if (tab === 'tv-ar') loadBrowse({ type: 'tv', lang: 'ar', sort: 'popular', page: '1' }, '📺 مسلسلات عربي');
         else if (tab === 'tv-en') loadBrowse({ type: 'tv', lang: 'en', origin: 'US', sort: 'popular', page: '1' }, '🇺🇸 مسلسلات إنجليزي');
-        else if (tab === 'top') loadBrowse({ sort: 'top_rated', page: '1' }, '⭐ الأعلى تقييمًا');
+        else if (tab === 'top') loadBrowse({ type: 'movie', sort: 'top_rated', page: '1' }, '⭐ الأعلى تقييمًا');
       });
     });
 
@@ -362,7 +370,8 @@
         return;
       }
       try {
-        const res = await fetch(`${TMDB_BASE}/tv/${id}?api_key=${TMDB_KEY}&language=ar`);
+        const res = await fetch(`${API_BASE}/api/tmdb?path=${encodeURIComponent(`tv/${id}`)}&language=ar`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const tv = await res.json();
         sheetItem = { id, title: tv.name || 'مسلسل' };
         sheetSeason = (tv.seasons || []).filter((s) => s.season_number > 0)[0]?.season_number || 1;
