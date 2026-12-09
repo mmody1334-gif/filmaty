@@ -37,7 +37,7 @@ import { getServerPenalties, recordServerReport } from "./engine/serverhealth.ts
 import { archiveResolvedStreamD1 } from "./engine/db.ts";
 import { handleApiSubtitles } from "./engine/subtitles.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
-import { getConfiguredLiveChannels, getMatches, isValidMatchDate } from "./engine/matches.ts";
+import { getConfiguredLiveChannels, getMatches, getXtreamLiveChannels, isValidMatchDate } from "./engine/matches.ts";
 import { signToken, verifyToken } from "./engine/token.ts";
 import { edgeGet, edgePut } from "./engine/edge-cache.ts";
 import { downloadDisplayName } from "./engine/filenames.ts";
@@ -184,7 +184,11 @@ export default {
     }
 
     if (url.pathname === "/api/live-channels" && request.method === "GET") {
-      return jsonResponse({ ok: true, channels: getConfiguredLiveChannels(env) }, 200);
+      const [configured, xtream] = await Promise.all([
+        Promise.resolve(getConfiguredLiveChannels(env)),
+        getXtreamLiveChannels(env),
+      ]);
+      return jsonResponse({ ok: true, channels: [...configured, ...xtream] }, 200);
     }
 
     if (url.pathname === "/api/tv-command" && request.method === "POST") {

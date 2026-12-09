@@ -133,6 +133,63 @@ export async function getMatches(env: Env, dateStr: string): Promise<{ ok: boole
   }
 }
 
+export async function getXtreamLiveChannels(env: Env): Promise<LiveChannel[]> {
+  const host = (env.XTREAM_HOST || "").trim().replace(/\/+$/, "");
+  const user = (env.XTREAM_USER || "").trim();
+  const pass = (env.XTREAM_PASS || "").trim();
+  if (!host || !user || !pass || !/^https?:\/\//i.test(host)) return [];
+
+  const cacheKey = "xtream:live:v1";
+  try {
+    const cached = await edgeGet(cacheKey, env.CACHE);
+    if (cached) {
+      const parsed = JSON.parse(cached) as LiveChannel[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+
+  try {
+    const base = `${host}/player_api.php?username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
+    const [streamsRes, catsRes] = await Promise.all([
+      fetch(`${base}&action=get_live_streams`, { signal: AbortSignal.timeout(10000) }),
+      fetch(`${base}&action=get_live_categories`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+    ]);
+    if (!streamsRes.ok) return [];
+    const streams = (await streamsRes.json().catch(() => null)) as any[];
+    if (!Array.isArray(streams)) return [];
+
+    const catMap = new Map<string, string>();
+    if (catsRes && catsRes.ok) {
+      const cats = (await catsRes.json().catch(() => null)) as any[];
+      if (Array.isArray(cats)) {
+        for (const c of cats) {
+          if (c?.category_id && c?.category_name) {
+            catMap.set(String(c.category_id), String(c.category_name).slice(0, 40));
+          }
+        }
+      }
+    }
+
+    const out: LiveChannel[] = [];
+    for (const s of streams) {
+      const sid = s?.stream_id;
+      if (!sid) continue;
+      out.push({
+        id: `xt-${sid}`,
+        name: String(s.name || `قناة ${sid}`).slice(0, 80),
+        group: catMap.get(String(s.category_id || "")) || undefined,
+        url: `${host}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${sid}.m3u8`,
+        kind: "hls",
+        logo: typeof s.stream_icon === "string" && /^https?:\/\//i.test(s.stream_icon) ? s.stream_icon : undefined,
+      });
+    }
+    await edgePut(cacheKey, JSON.stringify(out), 900, env.CACHE).catch(() => {});
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function getConfiguredLiveChannels(env: Env): LiveChannel[] {
   const raw = (env as { LIVE_CHANNELS_JSON?: string }).LIVE_CHANNELS_JSON;
   if (!raw) return [];

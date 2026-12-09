@@ -234,3 +234,40 @@ test("GET /api/matches normalizes ESPN scoreboard and GET /api/live-channels par
     globalThis.fetch = origFetch;
   }
 });
+
+test("GET /api/live-channels fetches Xtream live streams when XTREAM_* env vars are set", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: any) => {
+    const url = String(input);
+    if (url.includes("action=get_live_streams")) {
+      return new Response(
+        JSON.stringify([{ stream_id: 101, name: "Sport HD", category_id: "5", stream_icon: "https://img.test/s.png" }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes("action=get_live_categories")) {
+      return new Response(JSON.stringify([{ category_id: "5", category_name: "Sports" }]), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  try {
+    const env = {
+      SIGNING_SECRET: SECRET,
+      BOT_TOKEN: "t",
+      TMDB_KEY: "k",
+      PUBLIC_BASE: BASE,
+      XTREAM_HOST: "https://xt.example.com",
+      XTREAM_USER: "u1",
+      XTREAM_PASS: "p1",
+    } as any;
+    const res = await worker.fetch(new Request(`${BASE}/api/live-channels`), env, {} as any);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as any;
+    assert.equal(body.channels.length, 1);
+    assert.equal(body.channels[0].name, "Sport HD");
+    assert.equal(body.channels[0].group, "Sports");
+    assert.equal(body.channels[0].url, "https://xt.example.com/live/u1/p1/101.m3u8");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
