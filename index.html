@@ -6407,10 +6407,33 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
     const sel = document.getElementById('chGroupSelect');
     if (!sel) return;
     const prev = sel.value;
-    const groups = [...new Set(allChannels().map((c) => c.group).filter(Boolean))].sort();
+    const scoreGroup = (g) => {
+      const l = g.toLowerCase();
+      if (/bein|بي\s*ان/.test(l)) return 0;
+      if (/sport|رياض|ssc|kass|كأس|ad\s*sport|أبوظبي/.test(l)) return 1;
+      return 2;
+    };
+    const groups = [...new Set(allChannels().map((c) => c.group).filter(Boolean))].sort((a, b) => {
+      const d = scoreGroup(a) - scoreGroup(b);
+      return d !== 0 ? d : a.localeCompare(b);
+    });
     sel.innerHTML = '<option value="">كل التصنيفات (' + allChannels().length + ')</option>' +
       groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
     if (groups.includes(prev)) sel.value = prev;
+  }
+
+  function pickChannelForMatch(m) {
+    const chs = allChannels();
+    if (!chs.length) return null;
+    const isSaudi = m && m.leagueSlug === 'ksa.1';
+    const patterns = isSaudi
+      ? [/ssc/i, /bein|بي\s*ان/i, /sport|رياض/i]
+      : [/bein.*(?:1|hd|sport)/i, /bein|بي\s*ان/i, /sport|رياض|ssc/i];
+    for (const re of patterns) {
+      const hit = chs.find((c) => re.test(`${c.name || ''} ${c.group || ''}`));
+      if (hit) return hit;
+    }
+    return chs[0];
   }
 
   function renderChannels() {
@@ -6496,11 +6519,10 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
             </div>
           </div>`;
       }).join('');
-      listEl.querySelectorAll('.match-card').forEach((card) => card.addEventListener('click', () => {
-        const chs = allChannels();
-        if (chs.length) {
-          chPanel.classList.remove('hidden');
-          renderChannels();
+      listEl.querySelectorAll('.match-card').forEach((card, idx) => card.addEventListener('click', () => {
+        const picked = pickChannelForMatch(items[idx]);
+        if (picked) {
+          playLiveChannel(picked);
         } else {
           chTabBtn.click();
         }
