@@ -8,7 +8,7 @@
 import type { Env } from "../env.ts";
 import { attachEnTitles } from "./en-titles.ts";
 import { parseList } from "../env.ts";
-import { cleanTitle, normalizeArabicQuery } from "./normalize.ts";
+import { cleanTitle, normalizeArabic, normalizeArabicQuery } from "./normalize.ts";
 import { searchAllProviders } from "../providers/index.ts";
 import type { Candidate } from "../providers/types.ts";
 import { titlesMatch } from "./resolve.ts";
@@ -223,6 +223,33 @@ function mergeTmdbResults(lists: any[][]): SearchResultItem[] {
   return [...byKey.values()];
 }
 
+// TMDB sometimes holds two entries for the same work — "حدوته مُرة"
+// exists twice (tv 89117 and 89404, same year), rendering as two
+// identical cards in the app. Collapse entries with the same media
+// type, same normalized title and same year, keeping the more complete
+// one. The year stays in the key so remakes that share a title
+// (Resident Evil 2002 vs new, The Office UK vs US) never merge.
+function dedupeSameTitle(items: SearchResultItem[]): SearchResultItem[] {
+  const score = (x: SearchResultItem) =>
+    (x.overview ? 2 : 0) +
+    (x.poster_path || x.poster ? 1 : 0) +
+    Math.min((x.popularity || 0) / 100, 1);
+  const byKey = new Map<string, SearchResultItem>();
+  let anon = 0;
+  for (const item of items) {
+    const title = normalizeArabic(
+      item.title || item.name || item.original_title || item.original_name || "",
+    );
+    const year = (item.release_date || item.first_air_date || "").slice(0, 4);
+    const key = title
+      ? `${item.media_type}:${title}:${year}`
+      : `raw:${item.media_type}:${item.id ?? item.providerUrl ?? anon++}`;
+    const existing = byKey.get(key);
+    if (!existing || score(item) > score(existing)) byKey.set(key, item);
+  }
+  return [...byKey.values()];
+}
+
 // Shared provider-candidate processing: attach a TMDB id to every
 // candidate whose title exactly matches a TMDB title. The attach is what
 // keeps junk out — a candidate that does not match a real TMDB title
@@ -377,12 +404,24 @@ export async function searchTitles(
   // and matches against it, so the augmentation sweep would only burn
   // the Worker's subrequest budget twice for the same candidates.
   const singleToken = normalizedQuery.length > 0 && !/\s/.test(normalizedQuery);
-  const [ar, en, augmented] = await Promise.all([
+  // Also search TMDB with the RAW query when normalization changed it:
+  // normalizeArabicQuery rewrites ة to ه (Egyptian typing), but TMDB's
+  // index treats them as different words — q=حدوته misses the 2026 film
+  // "حدوتة" completely, while q=حدوتة finds it. Searching both spellings
+  // keeps Egyptian input working without losing exact-ة titles.
+  const rawQuery = query.trim();
+  const rawDiffers = rawQuery !== normalizedQuery && rawQuery.length > 0;
+  const [ar, en, arRaw, enRaw, augmented] = await Promise.all([
     tmdbSearch(env, normalizedQuery, "ar"),
     tmdbSearch(env, normalizedQuery, "en-US"),
+    rawDiffers ? tmdbSearch(env, rawQuery, "ar") : Promise.resolve([]),
+    rawDiffers ? tmdbSearch(env, rawQuery, "en-US") : Promise.resolve([]),
     singleToken && opts?.augment !== false ? providerAugment(env, normalizedQuery) : Promise.resolve([]),
   ]);
-  const merged = attachEnTitles(mergeTmdbResults([ar, en, augmented, searchPopularIndex(query)]), en);
+  const merged = attachEnTitles(
+    dedupeSameTitle(mergeTmdbResults([ar, en, arRaw, enRaw, augmented, searchPopularIndex(query)])),
+    en,
+  );
   if (merged.length > 0) return { results: rerankResults(merged, normalizedQuery), source: "tmdb" };
   const fallback = await providerFallback(env, query);
   return { results: fallback, source: "providers" };
