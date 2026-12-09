@@ -1,5 +1,6 @@
 package app.filmaty.nativeapp
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,6 +21,9 @@ data class Item(
     val backdrop: String?,
     val year: String,
     val rating: Double,
+    val resumeSeason: Int = 1,
+    val resumeEpisode: Int = 1,
+    val resumeSeconds: Int = 0,
 )
 
 data class Cast(val name: String, val role: String, val photo: String?)
@@ -36,19 +40,31 @@ data class Detail(
 object Api {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    suspend fun tmdb(path: String, append: String? = null, extra: String = ""): JSONObject? =
-        withContext(Dispatchers.IO) {
-            try {
-                var u = "$BASE/api/tmdb?path=${enc(path)}&lang=ar"
-                if (append != null) u += "&append=${enc(append)}"
-                val c = URL(u).openConnection() as HttpURLConnection
-                c.connectTimeout = 15000
-                c.readTimeout = 25000
-                if (c.responseCode != 200) null else JSONObject(c.inputStream.bufferedReader().readText())
-            } catch (e: Exception) {
-                null
-            }
-        }
+    internal data class Reply(val status: Int, val json: JSONObject?)
+
+    internal suspend fun get(path: String, readMs: Int = 25000): Reply = withContext(Dispatchers.IO) {
+        val c = URL(BASE + path).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10000
+            c.readTimeout = readMs
+            val status = c.responseCode
+            val stream = if (status in 200..299) c.inputStream else c.errorStream
+            val payload = stream?.bufferedReader()?.use { it.readText() }
+            Reply(status, payload?.let { runCatching { JSONObject(it) }.getOrNull() })
+        } catch (e: CancellationException) { throw e }
+        catch (_: java.io.IOException) { Reply(0, null) }
+        finally { c.disconnect() }
+    }
+
+    suspend fun tmdb(path: String, append: String? = null): JSONObject? {
+        val r = get("/api/tmdb?path=${enc(path)}&lang=ar" + (append?.let { "&append=${enc(it)}" } ?: ""))
+        return r.json.takeIf { r.status == 200 }
+    }
+
+    internal suspend fun resolve(key: MediaKey): Resolution {
+        val r = get("/api/resolve?${key.query()}", readMs = 45000)
+        return decodeResolution(key, r.status, r.json, BASE)
+    }
 
     fun parseItems(arr: JSONArray?, defType: String): List<Item> {
         if (arr == null) return emptyList()
@@ -58,7 +74,7 @@ object Api {
             val type = o.optString("media_type", defType).ifEmpty { defType }
             if (type != "movie" && type != "tv") continue
             val title = o.optString("title", "").ifEmpty { o.optString("name", "") }
-            if (title.isEmpty()) continue
+            if (title.isEmpty() || o.optInt("id") <= 0) continue
             val date = o.optString("release_date", "").ifEmpty { o.optString("first_air_date", "") }
             out.add(
                 Item(
@@ -76,11 +92,27 @@ object Api {
         return out
     }
 
+    data class SearchPage(val items: List<Item>, val unlinkedTitles: List<String>)
+
+    fun parseSearch(status: Int, o: JSONObject?): SearchPage? {
+        if (status != 200 || o == null || !o.optBoolean("ok")) return null
+        val rows = o.optJSONArray("results") ?: return null
+        val unlinked = (0 until rows.length()).mapNotNull { i ->
+            val row = rows.optJSONObject(i) ?: return@mapNotNull null
+            // Only the new catalog_only flag distinguishes actual provider entries
+            // from old synthesized query echoes; neither has a playable identity.
+            if (!row.optBoolean("catalog_only") || row.optInt("id", 0) > 0) return@mapNotNull null
+            row.optString("title").ifBlank { row.optString("name") }.takeIf { it.isNotBlank() }
+        }.distinct()
+        return SearchPage(parseItems(rows, "movie"), unlinked)
+    }
+
     suspend fun row(path: String, defType: String): List<Item> =
         parseItems(tmdb(path)?.optJSONArray("results"), defType)
 
     suspend fun detail(type: String, id: Int): Detail? {
         val o = tmdb("/$type/$id", append = "credits,similar") ?: return null
+        if (o.optInt("id", -1) != id) return null
         val item = parseItems(JSONArray().put(o.put("media_type", type)), type).firstOrNull() ?: return null
         val gs = ArrayList<String>()
         o.optJSONArray("genres")?.let { for (i in 0 until it.length()) gs.add(it.getJSONObject(i).optString("name")) }
@@ -102,51 +134,9 @@ object Api {
         return Detail(item, gs, rt, o.optInt("number_of_seasons", 1), cast, sim)
     }
 
-    suspend fun episodeCount(id: Int, season: Int): Int =
-        tmdb("/tv/$id/season/$season")?.optJSONArray("episodes")?.length() ?: 1
-}
-
-// Embed servers, verified live 2026-11-28 in Chrome.
-// ads = false: plays inside a sandboxed iframe (no popups, no redirects).
-// ads = true: refuses the sandbox, so it runs without one; the player then
-// blocks popups, page hijacks and known ad hosts itself.
-data class EmbedServer(val name: String, val url: String, val ads: Boolean)
-
-fun embedServers(type: String, id: Int, s: Int, e: Int): List<EmbedServer> {
-    val tv = type == "tv"
-    val free = listOf(
-        "vidzee" to if (tv) "https://player.vidzee.wtf/embed/tv/$id/$s/$e" else "https://player.vidzee.wtf/embed/movie/$id",
-        "vidsrc-pk" to if (tv) "https://embed.vidsrc.pk/tv/$id/$s-$e" else "https://embed.vidsrc.pk/movie/$id",
-        "vidsrc-pm" to if (tv) "https://vidsrc.pm/embed/tv/$id/$s/$e" else "https://vidsrc.pm/embed/movie/$id",
-        // Matches by title: a remake can pick the wrong year, so it goes last.
-        "moviesapi" to if (tv) "https://moviesapi.to/tv/$id-$s-$e" else "https://moviesapi.to/movie/$id",
-    ).map { EmbedServer(it.first, it.second, false) }
-    val ads = listOf(
-        if (tv) "https://vidnest.fun/tv/$id/$s/$e" else "https://vidnest.fun/movie/$id",
-        if (tv) "https://vidsrc.to/embed/tv/$id/$s/$e" else "https://vidsrc.to/embed/movie/$id",
-        if (tv) "https://vidrock.net/tv/$id/$s/$e" else "https://vidrock.net/movie/$id",
-        if (tv) "https://vidsrc.me/embed/tv?tmdb=$id&season=$s&episode=$e" else "https://vidsrc.me/embed/movie?tmdb=$id",
-        if (tv) "https://embedwave.cc/embed/tv/$id/$s/$e" else "https://embedwave.cc/embed/movie/$id",
-        if (tv) "https://www.2embed.cc/embedtv/$id&s=$s&e=$e" else "https://www.2embed.cc/embed/$id",
-    ).mapIndexed { i, u -> EmbedServer("Server ${i + 1} (ads)", u, true) }
-    return free + ads
-}
-
-val AD_HOSTS = setOf(
-    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
-    "google-analytics.com", "googletagmanager.com", "popads.net", "popcash.net",
-    "propellerads.com", "propellerclick.com", "adsterra.com", "adsterratools.com",
-    "exoclick.com", "exosrv.com", "juicyads.com", "trafficjunky.net", "hilltopads.net",
-    "a-ads.com", "adcash.com", "admaven.com", "ad-maven.com", "clickadu.com", "onclickads.net",
-    "onclkds.com", "richpush.co", "pushame.com", "mgid.com", "outbrain.com", "taboola.com",
-    "revcontent.com", "zeropark.com", "monetag.com", "ophoacit.com", "acscdn.com",
-    "highperformanceformat.com", "profitableratecpm.com", "effectivegatecpm.com",
-    "realsrv.com", "tsyndicate.com", "dtscout.com", "histats.com", "yandex.ru",
-    "adskeeper.co.uk", "bidvertiser.com", "popmyads.com", "whos.amung.us",
-    "cloudfront-ads.net", "ads.mobidea.com", "tagivi.com",
-)
-
-fun isAdHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return AD_HOSTS.any { h == it || h.endsWith(".$it") }
+    suspend fun episodes(id: Int, season: Int): List<Int>? {
+        val rows = tmdb("/tv/$id/season/$season")?.optJSONArray("episodes") ?: return null
+        return (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optInt("episode_number") }
+            .filter { it > 0 }.distinct().sorted()
+    }
 }

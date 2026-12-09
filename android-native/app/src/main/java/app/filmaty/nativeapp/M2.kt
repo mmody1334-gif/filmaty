@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,7 +130,8 @@ object Profile {
         val posterRaw = o.optString("poster", "")
         val m = Regex("/t/p/[^/]+(/.*)$").find(posterRaw)
         val path = m?.groupValues?.get(1)
-        return Item(id, type, o.optString("title"), "", path, null, "", 0.0)
+        return Item(id, type, o.optString("title"), "", path, null, "", 0.0,
+            o.optInt("s", 1).coerceAtLeast(1), o.optInt("e", 1).coerceAtLeast(1), o.optInt("t", 0).coerceAtLeast(0))
     }
 
     private fun mapItems(obj: JSONObject?, sortKey: String): List<Item> {
@@ -179,20 +181,22 @@ object Profile {
 
     private fun posterUrl(i: Item): String = if (i.poster != null) IMG + "w500" + i.poster else ""
 
-    suspend fun saveProgress(item: Item, s: Int, e: Int) {
+    suspend fun saveProgress(item: Item, s: Int, e: Int, seconds: Int, duration: Int) {
+        if (seconds <= 0) return
         val u = Session.user ?: return
         val now = System.currentTimeMillis()
         val key = "${item.type}:${item.id}:${if (item.type == "tv") s else 0}:${if (item.type == "tv") e else 0}"
         val entry = JSONObject()
             .put("type", item.type).put("id", item.id)
             .put("s", if (item.type == "tv") s else 0).put("e", if (item.type == "tv") e else 0)
-            .put("t", 60).put("d", 0).put("updated", now)
+            .put("t", seconds).put("d", duration.coerceAtLeast(0)).put("updated", now)
             .put("title", item.title).put("poster", posterUrl(item)).put("kind", item.type)
         val b = JSONObject().put("username", u).put("pin", Session.pin)
             .put("progress", JSONObject().put(key, entry)).put("updatedAt", now)
-        http("$BASE/api/profile", b.toString())
-        progress = listOf(item) + progress.filter { !(it.type == item.type && it.id == item.id) }
+        // Reflect the latest sample immediately; a slower older response cannot undo it.
+        progress = listOf(item.copy(resumeSeason = s, resumeEpisode = e, resumeSeconds = seconds)) + progress.filter { !(it.type == item.type && it.id == item.id) }
         watched = watched + key
+        http("$BASE/api/profile", b.toString())
     }
 
     fun inList(item: Item) = myList.any { it.type == item.type && it.id == item.id }
@@ -214,16 +218,9 @@ object Profile {
         http("$BASE/api/profile", b.toString())
     }
 
-    suspend fun search(q: String): List<Item> = withContext(Dispatchers.IO) {
-        try {
-            val c = URL("$BASE/api/search?q=${enc(q)}").openConnection() as HttpURLConnection
-            c.connectTimeout = 15000
-            c.readTimeout = 25000
-            val o = JSONObject(c.inputStream.bufferedReader().readText())
-            Api.parseItems(o.optJSONArray("results") ?: JSONArray(), "movie").filter { it.id > 0 }
-        } catch (e: Exception) {
-            emptyList()
-        }
+    suspend fun search(q: String): Api.SearchPage? {
+        val r = Api.get("/api/search?q=${enc(q)}")
+        return Api.parseSearch(r.status, r.json)
     }
 }
 
@@ -231,12 +228,13 @@ object Profile {
 
 @Composable
 fun Modifier.pressable(onClick: () -> Unit): Modifier {
+    val latestClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val sc by animateFloatAsState(if (pressed) 0.93f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
     return this
         .graphicsLayer { scaleX = sc; scaleY = sc }
         .pointerInput(Unit) {
-            detectTapGestures(onPress = { pressed = true; tryAwaitRelease(); pressed = false }, onTap = { onClick() })
+            detectTapGestures(onPress = { pressed = true; tryAwaitRelease(); pressed = false }, onTap = { latestClick() })
         }
 }
 
@@ -321,13 +319,13 @@ fun FieldBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 @Composable
 fun SearchScreen(onOpen: (Item) -> Unit) {
     var q by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(listOf<Item>()) }
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(q) {
-        if (q.trim().length < 2) { results = emptyList(); busy = false; return@LaunchedEffect }
-        busy = true
+    var retry by remember { mutableStateOf(0) }
+    var page by remember(q, retry) { mutableStateOf<Api.SearchPage?>(null) }
+    var busy by remember(q, retry) { mutableStateOf(q.trim().length >= 2) }
+    LaunchedEffect(q, retry) {
+        if (q.trim().length < 2) return@LaunchedEffect
         delay(450)
-        results = Profile.search(q.trim())
+        page = Profile.search(q.trim())
         busy = false
     }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -342,8 +340,16 @@ fun SearchScreen(onOpen: (Item) -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         if (busy) Text("جاري البحث...", style = t(14, FontWeight.Normal, Mute), modifier = Modifier.padding(18.dp))
-        else if (q.trim().length >= 2 && results.isEmpty()) Text("مفيش نتائج.", style = t(14, FontWeight.Normal, Mute), modifier = Modifier.padding(18.dp))
-        PosterGrid(results, onOpen)
+        else if (q.trim().length >= 2) {
+            when {
+                page == null -> GhostButton("تعذّر الاتصال بالبحث · حاول تاني", Modifier.padding(12.dp)) { retry++ }
+                !page?.unlinkedTitles.isNullOrEmpty() -> Text(
+                    "في الفهرس فقط، بدون مصدر تشغيل مؤكد: " + page?.unlinkedTitles.orEmpty().joinToString("، "),
+                    style = t(14, FontWeight.Normal, Mute), modifier = Modifier.padding(18.dp))
+                page?.items.isNullOrEmpty() -> Text("مفيش نتائج.", style = t(14, FontWeight.Normal, Mute), modifier = Modifier.padding(18.dp))
+            }
+        }
+        PosterGrid(page?.items.orEmpty(), onOpen)
     }
 }
 

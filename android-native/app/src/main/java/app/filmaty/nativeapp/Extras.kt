@@ -131,38 +131,6 @@ fun UpdatePrompt() {
 // ---------- dead-server reports ----------
 
 object ServerHealth {
-    const val THRESHOLD = 3
-
-    // Native servers are reported as "n:<name>" so they never mix with the site's own server names.
-    private fun key(name: String) = "n:$name"
-
-    suspend fun penalties(): Map<String, Int> = withContext(Dispatchers.IO) {
-        try {
-            val c = URL("$BASE/api/server-penalties").openConnection() as HttpURLConnection
-            c.connectTimeout = 4000
-            c.readTimeout = 4000
-            if (c.responseCode != 200) return@withContext emptyMap<String, Int>()
-            val p = JSONObject(c.inputStream.bufferedReader().readText()).optJSONObject("penalties")
-                ?: return@withContext emptyMap<String, Int>()
-            val out = HashMap<String, Int>()
-            val ks = p.keys()
-            while (ks.hasNext()) {
-                val k = ks.next()
-                out[k] = p.optInt(k, 0)
-            }
-            out
-        } catch (e: Exception) {
-            emptyMap<String, Int>()
-        }
-    }
-
-    // Servers with enough recent reports go behind the working ones (order otherwise kept).
-    fun rank(list: List<EmbedServer>, pen: Map<String, Int>): List<EmbedServer> {
-        val good = list.filter { (pen[key(it.name)] ?: 0) < THRESHOLD }
-        val bad = list.filter { (pen[key(it.name)] ?: 0) >= THRESHOLD }
-        return good + bad
-    }
-
     suspend fun report(name: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val c = URL("$BASE/api/server-report").openConnection() as HttpURLConnection
@@ -171,7 +139,7 @@ object ServerHealth {
             c.requestMethod = "POST"
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(JSONObject().put("name", key(name)).toString().toByteArray(Charsets.UTF_8)) }
+            c.outputStream.use { it.write(JSONObject().put("name", name).toString().toByteArray(Charsets.UTF_8)) }
             c.responseCode in 200..299
         } catch (e: Exception) {
             false
