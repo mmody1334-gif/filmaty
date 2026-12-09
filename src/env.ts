@@ -13,6 +13,8 @@ export interface Env {
   XTREAM_HOST?: string;
   XTREAM_USER?: string;
   XTREAM_PASS?: string;
+  ADMIN_USER?: string;
+  ADMIN_PASS?: string;
   // TMDB API key. Already public: the same key ships in index.html and
   // src/providers/netflix-global.ts, so it lives in [vars], not in secrets.
   TMDB_KEY?: string;

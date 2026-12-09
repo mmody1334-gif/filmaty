@@ -38,6 +38,14 @@ import { archiveResolvedStreamD1 } from "./engine/db.ts";
 import { handleApiSubtitles } from "./engine/subtitles.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
 import { getConfiguredLiveChannels, getMatches, getXtreamLiveChannels, isValidMatchDate } from "./engine/matches.ts";
+import {
+  getAdminSettings,
+  saveAdminSettings,
+  signAdminToken,
+  toPublicSettings,
+  verifyAdminCredentials,
+  verifyAdminToken,
+} from "./engine/admin.ts";
 import { signToken, verifyToken } from "./engine/token.ts";
 import { edgeGet, edgePut } from "./engine/edge-cache.ts";
 import { downloadDisplayName } from "./engine/filenames.ts";
@@ -189,6 +197,75 @@ export default {
         getXtreamLiveChannels(env),
       ]);
       return jsonResponse({ ok: true, channels: [...configured, ...xtream] }, 200);
+    }
+
+    if (url.pathname === "/api/public-settings" && request.method === "GET") {
+      const settings = await getAdminSettings(env);
+      return jsonResponse({ ok: true, settings: toPublicSettings(settings) }, 200);
+    }
+
+    if (url.pathname === "/api/admin/login" && request.method === "POST") {
+      const ip = request.headers.get("cf-connecting-ip") || "unknown";
+      if (!(await checkResolveRateLimit(env, ip, "admin-login", 10))) {
+        return jsonResponse({ ok: false, error: "rate_limited" }, 429);
+      }
+      if (!env.ADMIN_PASS) {
+        return jsonResponse({ ok: false, error: "admin_not_configured" }, 503);
+      }
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+      }
+      const ok = await verifyAdminCredentials(env, String(body?.username || ""), String(body?.password || ""));
+      if (!ok) {
+        return jsonResponse({ ok: false, error: "invalid_credentials" }, 401);
+      }
+      const token = await signAdminToken(String(body.username).trim(), env.SIGNING_SECRET);
+      return jsonResponse({ ok: true, token, username: String(body.username).trim() }, 200);
+    }
+
+    if (url.pathname === "/api/admin/settings" && (request.method === "GET" || request.method === "POST")) {
+      const auth = request.headers.get("authorization") || "";
+      const tok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const adminUser = await verifyAdminToken(tok, env.SIGNING_SECRET);
+      if (!adminUser) {
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      }
+      if (request.method === "GET") {
+        const s = await getAdminSettings(env);
+        return jsonResponse(
+          {
+            ok: true,
+            adminUser,
+            settings: {
+              ...s,
+              xtreamPass: s.xtreamPass ? "••••" : "",
+              hasXtreamPass: Boolean(s.xtreamPass),
+            },
+          },
+          200,
+        );
+      }
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+      }
+      const saved = await saveAdminSettings(env, body || {});
+      return jsonResponse(
+        {
+          ok: true,
+          settings: {
+            ...saved,
+            xtreamPass: saved.xtreamPass ? "••••" : "",
+            hasXtreamPass: Boolean(saved.xtreamPass),
+          },
+        },
+        200,
+      );
     }
 
     if (url.pathname === "/api/tv-command" && request.method === "POST") {

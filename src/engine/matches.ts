@@ -1,5 +1,6 @@
 import type { Env } from "../env.ts";
 import { edgeGet, edgePut } from "./edge-cache.ts";
+import { getAdminSettings } from "./admin.ts";
 
 export interface MatchTeam {
   name: string;
@@ -134,9 +135,10 @@ export async function getMatches(env: Env, dateStr: string): Promise<{ ok: boole
 }
 
 export async function getXtreamLiveChannels(env: Env): Promise<LiveChannel[]> {
-  const host = (env.XTREAM_HOST || "").trim().replace(/\/+$/, "");
-  const user = (env.XTREAM_USER || "").trim();
-  const pass = (env.XTREAM_PASS || "").trim();
+  const adminCfg = await getAdminSettings(env);
+  const host = (adminCfg.xtreamHost || env.XTREAM_HOST || "").trim().replace(/\/+$/, "");
+  const user = (adminCfg.xtreamUser || env.XTREAM_USER || "").trim();
+  const pass = (adminCfg.xtreamPass || env.XTREAM_PASS || "").trim();
   if (!host || !user || !pass || !/^https?:\/\//i.test(host)) return [];
 
   const cacheKey = "xtream:live:v1";

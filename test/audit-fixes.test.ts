@@ -271,3 +271,73 @@ test("GET /api/live-channels fetches Xtream live streams when XTREAM_* env vars 
     globalThis.fetch = origFetch;
   }
 });
+
+test("Admin login, KV settings persistence, secret masking, and public settings", async () => {
+  const kv = new Map<string, string>();
+  const env = {
+    SIGNING_SECRET: SECRET,
+    BOT_TOKEN: "t",
+    TMDB_KEY: "k",
+    PUBLIC_BASE: BASE,
+    ADMIN_USER: "Megoooo",
+    ADMIN_PASS: "195800",
+    CACHE: {
+      get: async (k: string) => kv.get(k) ?? null,
+      put: async (k: string, v: string) => void kv.set(k, v),
+      delete: async (k: string) => void kv.delete(k),
+    },
+  } as any;
+
+  const badLogin = await worker.fetch(
+    new Request(`${BASE}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "Megoooo", password: "wrong" }),
+    }),
+    env,
+    {} as any,
+  );
+  assert.equal(badLogin.status, 401);
+
+  const okLogin = await worker.fetch(
+    new Request(`${BASE}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "megoooo", password: "195800" }),
+    }),
+    env,
+    {} as any,
+  );
+  assert.equal(okLogin.status, 200);
+  const { token } = (await okLogin.json()) as any;
+  assert.ok(token);
+
+  const unauth = await worker.fetch(new Request(`${BASE}/api/admin/settings`), env, {} as any);
+  assert.equal(unauth.status, 401);
+
+  const saveRes = await worker.fetch(
+    new Request(`${BASE}/api/admin/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        xtreamHost: "https://xt.example.com",
+        xtreamUser: "u9",
+        xtreamPass: "secret9",
+        siteTitle: "فيلماتي برو",
+      }),
+    }),
+    env,
+    {} as any,
+  );
+  assert.equal(saveRes.status, 200);
+  const savedBody = (await saveRes.json()) as any;
+  assert.equal(savedBody.settings.xtreamPass, "••••");
+  assert.equal(savedBody.settings.hasXtreamPass, true);
+
+  const pubRes = await worker.fetch(new Request(`${BASE}/api/public-settings`), env, {} as any);
+  assert.equal(pubRes.status, 200);
+  const pubBody = (await pubRes.json()) as any;
+  assert.equal(pubBody.settings.siteTitle, "فيلماتي برو");
+  assert.equal(pubBody.settings.xtreamPass, undefined);
+  assert.equal(pubBody.settings.xtreamUser, undefined);
+});

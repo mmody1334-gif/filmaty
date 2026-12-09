@@ -345,6 +345,9 @@
         <button id="btnMatches" type="button" aria-label="جدول المباريات والبث المباشر" title="جدول المباريات والبث المباشر" class="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-emerald-500 text-xs font-bold transition cursor-pointer">
           <span>⚽</span><span class="hidden sm:inline">المباريات</span>
         </button>
+        <button id="btnSettings" type="button" aria-label="الإعدادات ولوحة الأدمن" title="الإعدادات ولوحة الأدمن" class="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-amber-400 text-xs font-bold transition cursor-pointer">
+          <span>⚙️</span><span class="hidden sm:inline">الإعدادات</span>
+        </button>
         <button id="profileBtn" type="button" class="min-h-[44px] flex items-center gap-1.5 px-2.5 sm:px-3.5 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-white text-xs font-bold transition cursor-pointer">
           <span id="profileBtnAvatar" class="w-5 h-5 rounded bg-[#e50914] text-white text-[11px] font-black flex items-center justify-center shrink-0" aria-hidden="true">👤</span>
           <span id="profileBtnLabel" class="max-w-[76px] sm:max-w-[140px] truncate">دخول يوزر</span>
@@ -6512,6 +6515,236 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
     document.getElementById('chUrlInput').value = '';
     renderChannels();
   });
+})();
+</script>
+<div id="settingsModal" class="fixed inset-0 z-50 hidden bg-black/90 backdrop-blur-md overflow-y-auto p-3 sm:p-6">
+  <div class="max-w-2xl mx-auto bg-[#121212] border border-neutral-800 rounded-2xl overflow-hidden shadow-2xl">
+    <div class="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-neutral-800 bg-[#181818]">
+      <div class="flex items-center gap-2.5">
+        <span class="text-xl">⚙️</span>
+        <h3 class="text-base sm:text-lg font-black text-white">الإعدادات العامة ولوحة الأدمن</h3>
+      </div>
+      <button id="settingsCloseBtn" type="button" class="min-w-[44px] min-h-[44px] rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white font-bold">✕</button>
+    </div>
+
+    <div class="p-4 sm:p-6 space-y-6">
+      <!-- General User Preferences -->
+      <section class="space-y-3 bg-[#181818] p-4 rounded-xl border border-neutral-800">
+        <h4 class="text-sm font-black text-white">🎛️ الإعدادات العامة</h4>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label class="space-y-1 block">
+            <span class="text-neutral-400 font-bold">الجودة المفضلة</span>
+            <select id="prefQuality" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+              <option value="auto">تلقائي (أعلى جودة)</option>
+              <option value="1080p">1080p FHD</option>
+              <option value="720p">720p HD</option>
+              <option value="480p">480p SD</option>
+            </select>
+          </label>
+          <label class="space-y-1 block">
+            <span class="text-neutral-400 font-bold">لغة الترجمة الافتراضية</span>
+            <select id="prefSubLang" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+              <option value="ar">العربية</option>
+              <option value="en">الإنجليزية</option>
+              <option value="off">إيقاف</option>
+            </select>
+          </label>
+        </div>
+        <div class="flex flex-wrap gap-4 pt-1 text-xs text-neutral-200 font-bold">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="prefAutoNext" type="checkbox" class="accent-[#e50914]"> تشغيل الحلقة التالية تلقائياً
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input id="prefResume" type="checkbox" class="accent-[#e50914]"> استئناف من آخر موضع
+          </label>
+        </div>
+        <button id="saveUserPrefsBtn" type="button" class="px-4 py-2 rounded-lg bg-neutral-700 hover:bg-neutral-600 text-white text-xs font-black">حفظ الإعدادات العامة</button>
+        <span id="userPrefsStatus" class="text-xs text-emerald-400 mr-2"></span>
+      </section>
+
+      <!-- Admin Panel -->
+      <section class="space-y-3 bg-[#181818] p-4 rounded-xl border border-neutral-800">
+        <div class="flex items-center justify-between">
+          <h4 class="text-sm font-black text-amber-400">🔐 لوحة تحكم الأدمن (حفظ آمن على السيرفر)</h4>
+          <button id="adminLogoutBtn" type="button" class="hidden px-2.5 py-1 rounded bg-neutral-800 text-red-400 text-[11px] font-bold">تسجيل خروج</button>
+        </div>
+
+        <form id="adminLoginForm" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="adminUserIn" type="text" required placeholder="اسم الأدمن" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs" dir="ltr">
+          <input id="adminPassIn" type="password" required placeholder="كلمة المرور" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs" dir="ltr">
+          <button type="submit" class="px-4 py-2 rounded-lg bg-[#e50914] hover:bg-[#f6121d] text-white text-xs font-black">دخول الأدمن</button>
+        </form>
+        <p id="adminAuthStatus" class="text-xs text-neutral-400"></p>
+
+        <form id="adminSettingsForm" class="hidden space-y-3 pt-2 border-t border-neutral-800 text-xs">
+          <p class="font-black text-emerald-400">📡 إعدادات سيرفر البث المباشر (Xtream — تُحفظ كـ Secret في السيرفر)</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input id="admXtHost" type="url" placeholder="http://server:port" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white" dir="ltr">
+            <input id="admXtUser" type="text" placeholder="Username" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white" dir="ltr">
+            <input id="admXtPass" type="password" placeholder="Password (اتركه فارغاً للإبقاء)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white" dir="ltr">
+          </div>
+
+          <p class="font-black text-neutral-300 pt-2">🌐 إعدادات التطبيق العامة</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input id="admSiteTitle" type="text" placeholder="اسم الموقع (فيلماتي)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+            <input id="admBanner" type="text" placeholder="شريط إعلان/تنبيه أعلى الموقع (اختياري)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+          </div>
+          <input id="admDisabledProv" type="text" placeholder="مصادر معطلة (مثال: egydead,fushaar)" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white" dir="ltr">
+          <div class="flex flex-wrap gap-4 text-neutral-200 font-bold">
+            <label class="flex items-center gap-2"><input id="admEnableMatches" type="checkbox" class="accent-emerald-500"> تفعيل قسم المباريات</label>
+            <label class="flex items-center gap-2"><input id="admEnableLive" type="checkbox" class="accent-emerald-500"> تفعيل البث المباشر</label>
+            <label class="flex items-center gap-2"><input id="admMaint" type="checkbox" class="accent-red-500"> وضع الصيانة</label>
+          </div>
+          <input id="admMaintMsg" type="text" placeholder="رسالة الصيانة (عند التفعيل)" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+          <button type="submit" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black">💾 حفظ إعدادات السيرفر</button>
+          <span id="adminSaveStatus" class="text-xs text-emerald-400 mr-2"></span>
+        </form>
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const modal = document.getElementById('settingsModal');
+  const openBtn = document.getElementById('btnSettings');
+  const closeBtn = document.getElementById('settingsCloseBtn');
+  if (!modal || !openBtn) return;
+
+  const PREFS_KEY = 'filmaty:user-prefs:v1';
+  const ADMIN_TOK_KEY = 'filmaty:admin-token';
+  const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+
+  const readPrefs = () => {
+    try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch { return {}; }
+  };
+  const loadPrefsUi = () => {
+    const p = readPrefs();
+    document.getElementById('prefQuality').value = p.quality || 'auto';
+    document.getElementById('prefSubLang').value = p.subLang || 'ar';
+    document.getElementById('prefAutoNext').checked = p.autoNext !== false;
+    document.getElementById('prefResume').checked = p.resume !== false;
+  };
+  document.getElementById('saveUserPrefsBtn')?.addEventListener('click', () => {
+    const p = {
+      quality: document.getElementById('prefQuality').value,
+      subLang: document.getElementById('prefSubLang').value,
+      autoNext: document.getElementById('prefAutoNext').checked,
+      resume: document.getElementById('prefResume').checked,
+    };
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch {}
+    document.getElementById('userPrefsStatus').textContent = '✅ تم الحفظ';
+  });
+
+  const adminLoginForm = document.getElementById('adminLoginForm');
+  const adminSettingsForm = document.getElementById('adminSettingsForm');
+  const adminAuthStatus = document.getElementById('adminAuthStatus');
+  const adminLogoutBtn = document.getElementById('adminLogoutBtn');
+
+  async function loadAdminSettings() {
+    const tok = sessionStorage.getItem(ADMIN_TOK_KEY) || '';
+    if (!tok) {
+      adminLoginForm.classList.remove('hidden');
+      adminSettingsForm.classList.add('hidden');
+      adminLogoutBtn.classList.add('hidden');
+      return;
+    }
+    try {
+      const r = await fetch(`${base}/api/admin/settings`, { headers: { Authorization: `Bearer ${tok}` } });
+      if (!r.ok) {
+        sessionStorage.removeItem(ADMIN_TOK_KEY);
+        adminLoginForm.classList.remove('hidden');
+        adminSettingsForm.classList.add('hidden');
+        adminLogoutBtn.classList.add('hidden');
+        return;
+      }
+      const d = await r.json();
+      const s = d.settings || {};
+      adminLoginForm.classList.add('hidden');
+      adminSettingsForm.classList.remove('hidden');
+      adminLogoutBtn.classList.remove('hidden');
+      adminAuthStatus.textContent = `✅ مسجل كأدمن: ${d.adminUser || ''}`;
+      document.getElementById('admXtHost').value = s.xtreamHost || '';
+      document.getElementById('admXtUser').value = s.xtreamUser || '';
+      document.getElementById('admXtPass').value = '';
+      document.getElementById('admSiteTitle').value = s.siteTitle || 'فيلماتي';
+      document.getElementById('admBanner').value = s.announcementBanner || '';
+      document.getElementById('admDisabledProv').value = s.disabledProviders || '';
+      document.getElementById('admEnableMatches').checked = s.enableMatches !== false;
+      document.getElementById('admEnableLive').checked = s.enableLiveChannels !== false;
+      document.getElementById('admMaint').checked = Boolean(s.maintenanceMode);
+      document.getElementById('admMaintMsg').value = s.maintenanceMessage || '';
+    } catch {}
+  }
+
+  adminLoginForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    adminAuthStatus.textContent = 'جاري التحقق...';
+    try {
+      const r = await fetch(`${base}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('adminUserIn').value.trim(),
+          password: document.getElementById('adminPassIn').value,
+        }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d?.token) {
+        adminAuthStatus.textContent = d?.error === 'admin_not_configured'
+          ? '⚠️ كلمة سر الأدمن غير مضافة بعد في Cloudflare (ADMIN_PASS).'
+          : '❌ اسم الأدمن أو كلمة المرور غير صحيحة.';
+        return;
+      }
+      sessionStorage.setItem(ADMIN_TOK_KEY, d.token);
+      document.getElementById('adminPassIn').value = '';
+      await loadAdminSettings();
+    } catch {
+      adminAuthStatus.textContent = '❌ تعذر الاتصال بالسيرفر.';
+    }
+  });
+
+  adminSettingsForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const tok = sessionStorage.getItem(ADMIN_TOK_KEY) || '';
+    const st = document.getElementById('adminSaveStatus');
+    st.textContent = 'جاري الحفظ...';
+    const payload = {
+      xtreamHost: document.getElementById('admXtHost').value.trim(),
+      xtreamUser: document.getElementById('admXtUser').value.trim(),
+      siteTitle: document.getElementById('admSiteTitle').value.trim(),
+      announcementBanner: document.getElementById('admBanner').value.trim(),
+      disabledProviders: document.getElementById('admDisabledProv').value.trim(),
+      enableMatches: document.getElementById('admEnableMatches').checked,
+      enableLiveChannels: document.getElementById('admEnableLive').checked,
+      maintenanceMode: document.getElementById('admMaint').checked,
+      maintenanceMessage: document.getElementById('admMaintMsg').value.trim(),
+    };
+    const passVal = document.getElementById('admXtPass').value;
+    if (passVal) payload.xtreamPass = passVal;
+    try {
+      const r = await fetch(`${base}/api/admin/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+        body: JSON.stringify(payload),
+      });
+      st.textContent = r.ok ? '✅ تم الحفظ على السيرفر' : '❌ فشل الحفظ';
+    } catch {
+      st.textContent = '❌ تعذر الاتصال';
+    }
+  });
+
+  adminLogoutBtn?.addEventListener('click', () => {
+    sessionStorage.removeItem(ADMIN_TOK_KEY);
+    adminAuthStatus.textContent = '';
+    loadAdminSettings();
+  });
+
+  openBtn.addEventListener('click', () => {
+    loadPrefsUi();
+    loadAdminSettings();
+    modal.classList.remove('hidden');
+  });
+  closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
 })();
 </script>
 </body>
