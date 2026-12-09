@@ -35,7 +35,8 @@ import {
 import { getEgyptTop10 } from "./engine/top10.ts";
 import { getServerPenalties, recordServerReport } from "./engine/serverhealth.ts";
 import { archiveResolvedStreamD1 } from "./engine/db.ts";
-import { handleApiSubtitles } from "./engine/subtitles.ts";
+import { fetchImdbId, handleApiSubtitles } from "./engine/subtitles.ts";
+import { fetchStremioStreams, parseStremioAddonUrls, testStremioAddons } from "./engine/stremio.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
 import {
   getConfiguredLiveChannels,
@@ -282,6 +283,25 @@ export default {
         },
         200,
       );
+    }
+
+    if (url.pathname === "/api/admin/test-stremio" && request.method === "POST") {
+      const auth = request.headers.get("authorization") || "";
+      const tok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const adminUser = await verifyAdminToken(tok, env.SIGNING_SECRET);
+      if (!adminUser) {
+        return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+      }
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+      }
+      const results = await testStremioAddons(
+        typeof body?.stremioAddons === "string" ? body.stremioAddons : "",
+      );
+      return jsonResponse({ ok: true, results }, 200);
     }
 
     if (url.pathname === "/api/tv-command" && request.method === "POST") {
@@ -899,13 +919,28 @@ async function handleApiResolve(
   // by the frontend.
   const embedServers = buildEmbedServers(type, id, seasonNum, episodeNum);
 
-  const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum);
-  if (!resolved) {
+  const adminSettings = await getAdminSettings(env);
+  const hasStremioAddons = parseStremioAddonUrls(adminSettings.stremioAddons).length > 0;
+
+  const [resolved, stremioServers] = await Promise.all([
+    resolveServersByTmdb(env, type, id, seasonNum, episodeNum),
+    hasStremioAddons
+      ? (async () => {
+          const imdbId = await fetchImdbId(env, type, id);
+          if (!imdbId) return [];
+          return fetchStremioStreams(env, type, imdbId, seasonNum, episodeNum);
+        })()
+      : Promise.resolve([]),
+  ]);
+
+  if (!resolved && stremioServers.length === 0) {
     // No validated native stream: top-level ok stays false so the frontend
     // falls back to the sandboxed embed servers unless imdb_id is missing.
     const hideEmbed = await isUnreliableTmdbEmbed(env, type, id);
     return jsonResponse({ ok: false, servers: hideEmbed ? [] : embedServers }, 404);
   }
+
+  const displayTitle = resolved?.title || `TMDB ${id}`;
 
   // Sign one stream/download token per quality (tokens live 3h).
   // Expose raw `direct` URL on CORS-open CDN hosts (downet.net) so browsers can
@@ -913,10 +948,25 @@ async function handleApiResolve(
   // signed /stream?t=... as automatic fallback and dl=1 download filename carrier.
   const servers: Array<{
     name: string;
-    qualities: Array<{ quality: string; stream: string; direct?: string; download?: string; size?: string }>;
+    qualities: Array<{
+      quality: string;
+      stream: string;
+      direct?: string;
+      download?: string;
+      size?: string;
+      hls?: boolean;
+    }>;
   }> = [];
-  for (const server of resolved.servers) {
-    const qualities: Array<{ quality: string; stream: string; direct?: string; download?: string; size?: string }> = [];
+
+  for (const server of resolved?.servers || []) {
+    const qualities: Array<{
+      quality: string;
+      stream: string;
+      direct?: string;
+      download?: string;
+      size?: string;
+      hls?: boolean;
+    }> = [];
     for (const q of server.qualities) {
       const token = await signToken(
         {
@@ -927,7 +977,7 @@ async function handleApiResolve(
           // actually saves (the anchor's `download` attribute is ignored
           // cross-origin, so a bare title here made every episode of a
           // season download as the same "VisionQuest.mp4").
-          n: downloadDisplayName(resolved.title, seasonNum, episodeNum),
+          n: downloadDisplayName(displayTitle, seasonNum, episodeNum),
           k: "mp4",
           e: Math.floor(Date.now() / 1000) + 3 * 3600,
         },
@@ -944,30 +994,66 @@ async function handleApiResolve(
     }
     servers.push({ name: server.name, qualities });
   }
-  if (!resolved.unreliableEmbed) {
+
+  for (const sSrv of stremioServers) {
+    const qualities: Array<{
+      quality: string;
+      stream: string;
+      direct?: string;
+      download?: string;
+      size?: string;
+      hls?: boolean;
+    }> = [];
+    for (const q of sSrv.qualities) {
+      const token = await signToken(
+        {
+          u: q.directVideoUrl,
+          n: downloadDisplayName(displayTitle, seasonNum, episodeNum),
+          k: q.hls ? "hls" : "mp4",
+          e: Math.floor(Date.now() / 1000) + 3 * 3600,
+        },
+        env.SIGNING_SECRET,
+      );
+      const stream = `${publicBase}/stream?t=${encodeURIComponent(token)}`;
+      qualities.push({
+        quality: q.quality,
+        stream,
+        ...(!q.hls ? { download: `${stream}&dl=1` } : {}),
+        ...(q.hls ? { hls: true } : {}),
+      });
+    }
+    if (qualities.length) {
+      servers.push({ name: sSrv.name, qualities });
+    }
+  }
+
+  if (!resolved?.unreliableEmbed) {
     servers.push(...embedServers);
   }
 
   // Top-level fields stay the default: best quality of the first server.
   const best = servers[0].qualities[0];
-  ctx?.waitUntil?.(
-    archiveResolvedStreamD1(env, {
-      type,
-      id,
-      s: seasonNum,
-      e: episodeNum,
-      title: resolved.title,
-      servers: resolved.servers,
-    }).catch(() => false),
-  );
+  if (resolved) {
+    ctx?.waitUntil?.(
+      archiveResolvedStreamD1(env, {
+        type,
+        id,
+        s: seasonNum,
+        e: episodeNum,
+        title: resolved.title,
+        servers: resolved.servers,
+      }).catch(() => false),
+    );
+  }
   return jsonResponse(
     {
       ok: true,
-      title: resolved.title,
+      title: displayTitle,
       quality: best.quality,
       stream: best.stream,
       ...(best.direct ? { direct: best.direct } : {}),
-      download: best.download,
+      ...(best.download ? { download: best.download } : {}),
+      ...(best.hls ? { hls: true } : {}),
       servers,
     },
     200,

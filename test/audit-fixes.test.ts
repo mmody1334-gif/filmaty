@@ -7,6 +7,8 @@ import { signToken, verifyToken } from "../src/engine/token.ts";
 import { handleStreamProxy, rewriteHlsPlaylist } from "../src/engine/proxy.ts";
 import { handleTelegramUpdate } from "../src/telegram/handlers.ts";
 import { renderPlayerHtml } from "../src/player/html.ts";
+import { isAllowedSubtitleUrl, srtToVtt } from "../src/engine/subtitles.ts";
+import { extractPlayableStremioStreams, parseStremioAddonUrls } from "../src/engine/stremio.ts";
 
 const SECRET = "test-secret-key-at-least-32-characters-long";
 const BASE = "https://filmaty.hudhaifa-bio.workers.dev";
@@ -393,4 +395,66 @@ test("Admin login, KV settings persistence, secret masking, and public settings"
   assert.equal(pubBody.settings.siteTitle, "فيلماتي برو");
   assert.equal(pubBody.settings.xtreamPass, undefined);
   assert.equal(pubBody.settings.xtreamUser, undefined);
+});
+
+test("srtToVtt normalizes 1-digit hours/ms and strips ASS/font/bidi controls", () => {
+  const rawSrt =
+    "\uFEFF1\r\n0:01:02,5 --> 0:01:05,75\r\n\u202B{\\an8}<font color=\"#fff\">مرحباً بكم</font>\u202C\r\n";
+  const vtt = srtToVtt(rawSrt);
+  assert.ok(vtt.includes("00:01:02.500 --> 00:01:05.750"));
+  assert.ok(vtt.includes("مرحباً بكم"));
+  assert.equal(vtt.includes("{\\an8}"), false);
+  assert.equal(vtt.includes("<font"), false);
+  assert.equal(vtt.includes("\u202B"), false);
+});
+
+test("isAllowedSubtitleUrl supports extraHosts while blocking private IPs and insecure schemes", () => {
+  assert.equal(isAllowedSubtitleUrl("https://custom-subs.example.com/a.srt"), null);
+  assert.ok(
+    isAllowedSubtitleUrl("https://custom-subs.example.com/a.srt", ["custom-subs.example.com"]),
+  );
+  assert.equal(isAllowedSubtitleUrl("http://custom-subs.example.com/a.srt", ["custom-subs.example.com"]), null);
+  assert.equal(isAllowedSubtitleUrl("https://127.0.0.1/a.srt", ["127.0.0.1"]), null);
+  assert.equal(isAllowedSubtitleUrl("https://192.168.1.5/a.srt", ["192.168.1.5"]), null);
+});
+
+test("Stremio addon URL parser and playable stream filter enforce HTTPS/SSRF and skip P2P infoHash", () => {
+  const parsed = parseStremioAddonUrls(
+    [
+      "https://addon-one.example.com/manifest.json",
+      "https://addon-one.example.com/",
+      "http://insecure.example.com/manifest.json",
+      "https://localhost/manifest.json",
+      "https://10.0.0.5/manifest.json",
+      "https://user:pass@evil.example.com/manifest.json",
+      "https://addon-two.example.com/sub/manifest.json",
+    ].join("\n"),
+  );
+  assert.deepEqual(parsed, [
+    "https://addon-one.example.com",
+    "https://addon-two.example.com/sub",
+  ]);
+
+  const streams = extractPlayableStremioStreams(
+    [
+      { name: "Torrent 1080p", infoHash: "abcdef123456" },
+      { name: "Direct HD", title: "Movie 1080p", url: "https://cdn.example.com/video.mp4" },
+      { name: "HLS Live", title: "HLS 720p", url: "https://cdn.example.com/master.m3u8" },
+      { name: "Bad Local", url: "https://127.0.0.1/video.mp4" },
+      { name: "Bad HTTP", url: "http://cdn.example.com/video.mp4" },
+    ],
+    "addon-one.example.com",
+  );
+  assert.equal(streams.length, 2);
+  assert.deepEqual(streams[0], { quality: "1080p", directVideoUrl: "https://cdn.example.com/video.mp4" });
+  assert.deepEqual(streams[1], { quality: "720p", directVideoUrl: "https://cdn.example.com/master.m3u8", hls: true });
+});
+
+test("Frontend HTML includes subtitle lifecycle fixes and Stremio addon settings", () => {
+  const html = readFileSync(join(process.cwd(), "index.html"), "utf8");
+  assert.ok(html.includes("embedSubStop(true)"));
+  assert.ok(html.includes("esOffset"));
+  assert.ok(html.includes("bottom-16 sm:bottom-20"));
+  assert.ok(html.includes("admStremioAddons"));
+  assert.ok(html.includes("btnTestStremio"));
 });

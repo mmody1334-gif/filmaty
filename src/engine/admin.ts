@@ -13,6 +13,7 @@ export interface AdminSettings {
   enableMatches?: boolean;
   enableLiveChannels?: boolean;
   disabledProviders?: string;
+  stremioAddons?: string;
   updatedAt?: number;
 }
 
@@ -140,6 +141,9 @@ export async function saveAdminSettings(env: Env, patch: Partial<AdminSettings>)
       : {}),
     ...(typeof patch.disabledProviders === "string"
       ? { disabledProviders: patch.disabledProviders.trim().slice(0, 200) }
+      : {}),
+    ...(typeof patch.stremioAddons === "string"
+      ? { stremioAddons: patch.stremioAddons.trim().slice(0, 1500) }
       : {}),
     updatedAt: Date.now(),
   };

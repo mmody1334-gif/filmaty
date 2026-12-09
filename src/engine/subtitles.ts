@@ -1,6 +1,12 @@
 import type { Env } from "../env.ts";
 import { tmdbApiKey } from "./search.ts";
 import { edgeGet, edgePut } from "./edge-cache.ts";
+import { getAdminSettings } from "./admin.ts";
+import {
+  fetchStremioAddonSubtitles,
+  getStremioAddonHosts,
+  isPrivateOrUnsafeHost,
+} from "./stremio.ts";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const SUBTITLE_INDEX_TTL = 6 * 3600;
@@ -37,8 +43,8 @@ function jsonResp(body: unknown, status = 200, maxAge = 0): Response {
   });
 }
 
-/** Validate remote subtitle URL against explicit HTTPS OpenSubtitles/Stremio host allowlist. */
-export function isAllowedSubtitleUrl(rawUrl: string): URL | null {
+/** Validate remote subtitle URL against explicit HTTPS OpenSubtitles/Stremio host allowlist (+ optional admin Stremio addon hosts). */
+export function isAllowedSubtitleUrl(rawUrl: string, extraHosts: string[] = []): URL | null {
   let u: URL;
   try {
     u = new URL(rawUrl);
@@ -47,8 +53,28 @@ export function isAllowedSubtitleUrl(rawUrl: string): URL | null {
   }
   if (u.protocol !== "https:") return null;
   if (u.username || u.password) return null;
-  if (!ALLOWED_SUB_HOST.test(u.hostname)) return null;
-  return u;
+  const host = u.hostname.toLowerCase();
+  if (ALLOWED_SUB_HOST.test(host)) return u;
+  if (extraHosts.length > 0 && !isPrivateOrUnsafeHost(host)) {
+    const normalizedExtra = extraHosts.map((h) => h.trim().toLowerCase()).filter(Boolean);
+    if (normalizedExtra.includes(host)) return u;
+  }
+  return null;
+}
+
+function normalizeSrtTimestampLine(line: string): string {
+  return line.replace(
+    /(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/g,
+    (_, h: string, m: string, s: string, ms: string) =>
+      `${h.padStart(2, "0")}:${m}:${s}.${ms.padEnd(3, "0")}`,
+  );
+}
+
+function cleanCueDisplayText(line: string): string {
+  return line
+    .replace(/\{\\[^}]*\}/g, "")
+    .replace(/<\/?font[^>]*>/gi, "")
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
 }
 
 /** Convert SubRip (.srt) text into standard HTML5 WebVTT (.vtt). */
@@ -59,7 +85,14 @@ export function srtToVtt(raw: string): string {
     .replace(/\r/g, "\n")
     .trim();
   if (!cleaned) return "WEBVTT\n\n";
-  if (/^WEBVTT\b/i.test(cleaned)) return cleaned + "\n";
+  if (/^WEBVTT\b/i.test(cleaned)) {
+    return (
+      cleaned
+        .split("\n")
+        .map((line) => (line.includes("-->") ? normalizeSrtTimestampLine(line) : cleanCueDisplayText(line)))
+        .join("\n") + "\n"
+    );
+  }
 
   const lines = cleaned.split("\n");
   const out: string[] = ["WEBVTT", ""];
@@ -71,11 +104,9 @@ export function srtToVtt(raw: string): string {
       continue;
     }
     if (line.includes("-->")) {
-      out.push(
-        line.replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2"),
-      );
+      out.push(normalizeSrtTimestampLine(line));
     } else {
-      out.push(line);
+      out.push(cleanCueDisplayText(line));
     }
   }
   return out.join("\n") + "\n";
@@ -94,7 +125,14 @@ function decodeSubtitleBytes(buf: ArrayBuffer): string {
   return utf8;
 }
 
-async function fetchImdbId(env: Env, type: "movie" | "tv", id: number): Promise<string | null> {
+export async function fetchImdbId(env: Env, type: "movie" | "tv", id: number): Promise<string | null> {
+  const cacheKey = `imdb:v1:${type}:${id}`;
+  try {
+    const cached = await edgeGet(cacheKey, env.CACHE);
+    if (cached && /^tt\d{5,}$/.test(cached)) return cached;
+  } catch {
+    /* ignore cache error */
+  }
   try {
     const res = await fetch(
       `${TMDB_BASE}/${type}/${id}/external_ids?api_key=${encodeURIComponent(tmdbApiKey(env))}`,
@@ -103,7 +141,13 @@ async function fetchImdbId(env: Env, type: "movie" | "tv", id: number): Promise<
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as { imdb_id?: string } | null;
     const imdb = String(data?.imdb_id || "").trim();
-    return /^tt\d{5,}$/.test(imdb) ? imdb : null;
+    if (!/^tt\d{5,}$/.test(imdb)) return null;
+    try {
+      await edgePut(cacheKey, imdb, 7 * 24 * 3600, env.CACHE);
+    } catch {
+      /* ignore cache error */
+    }
+    return imdb;
   } catch {
     return null;
   }
@@ -135,13 +179,13 @@ const MT_BATCH_CHARS = 4500;
 const MT_CONCURRENCY = 4;
 const MT_CACHE_TTL = 7 * 24 * 3600;
 
-interface RawSub { lang?: string; id?: string; url?: string }
+interface RawSub { lang?: string; id?: string; url?: string; sourceHost?: string }
 
-function pickMtSource(subs: RawSub[]): { sub: RawSub; code: string } | null {
+function pickMtSource(subs: RawSub[], extraHosts: string[] = []): { sub: RawSub; code: string } | null {
   const byLang = new Map<string, RawSub>();
   for (const it of subs) {
     const code = String(it?.lang || "").trim().toLowerCase();
-    if (!code || !isAllowedSubtitleUrl(String(it?.url || ""))) continue;
+    if (!code || !isAllowedSubtitleUrl(String(it?.url || ""), extraHosts)) continue;
     if (mapLangCode(code) === "ar") continue;
     if (!byLang.has(code)) byLang.set(code, it);
   }
@@ -260,7 +304,7 @@ export async function translateVttToArabic(vtt: string): Promise<string | null> 
   }
   if (cur.length) batches.push(cur);
 
-  const budget = { left: 20 };
+  const budget = { left: 48 };
   const results: string[][] = new Array(batches.length);
   let next = 0;
   await Promise.all(
@@ -290,7 +334,10 @@ export async function translateVttToArabic(vtt: string): Promise<string | null> 
   return parts.join("\n");
 }
 
-async function fetchSafeSubtitleResponse(initialUrl: URL): Promise<Response | "forbidden" | null> {
+async function fetchSafeSubtitleResponse(
+  initialUrl: URL,
+  extraHosts: string[] = [],
+): Promise<Response | "forbidden" | null> {
   let current: URL = initialUrl;
   for (let hop = 0; hop <= 2; hop++) {
     const res = await fetch(current.toString(), {
@@ -307,7 +354,7 @@ async function fetchSafeSubtitleResponse(initialUrl: URL): Promise<Response | "f
       } catch {
         return "forbidden";
       }
-      const checked = isAllowedSubtitleUrl(nextUrl.toString());
+      const checked = isAllowedSubtitleUrl(nextUrl.toString(), extraHosts);
       if (!checked) return "forbidden";
       current = checked;
       continue;
@@ -317,20 +364,34 @@ async function fetchSafeSubtitleResponse(initialUrl: URL): Promise<Response | "f
   return null;
 }
 
+function hashHostsTag(hosts: string[]): string {
+  if (!hosts.length) return "";
+  let h = 2166136261;
+  const s = hosts.join(",");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `:a${(h >>> 0).toString(36)}`;
+}
+
 /**
  * GET /api/subtitles:
- * 1) ?src=<allowed_url> -> fetches SRT/VTT from allowlisted host, converts to WebVTT with CORS.
- * 2) ?type=movie|tv&id=<tmdb>[&s=1&e=1] -> lists Arabic & English subtitle tracks via Stremio OpenSubtitles v3.
+ * 1) ?src=<allowed_url> -> fetches SRT/VTT from allowlisted host (+ configured Stremio addons), converts to WebVTT with CORS.
+ * 2) ?type=movie|tv&id=<tmdb>[&s=1&e=1] -> lists Arabic & English subtitle tracks via OpenSubtitles v3 + Stremio addons.
  */
 export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> {
+  const settings = await getAdminSettings(env);
+  const extraHosts = getStremioAddonHosts(settings.stremioAddons);
+
   const srcRaw = (url.searchParams.get("src") || "").trim();
   if (srcRaw) {
-    const safeUrl = isAllowedSubtitleUrl(srcRaw);
+    const safeUrl = isAllowedSubtitleUrl(srcRaw, extraHosts);
     if (!safeUrl) {
       return jsonResp({ ok: false, error: "forbidden_host" }, 403);
     }
     try {
-      const upstream = await fetchSafeSubtitleResponse(safeUrl);
+      const upstream = await fetchSafeSubtitleResponse(safeUrl, extraHosts);
       if (upstream === "forbidden") {
         return jsonResp({ ok: false, error: "forbidden_host" }, 403);
       }
@@ -381,7 +442,9 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
   const s = type === "tv" && Number.isInteger(sNum) && sNum > 0 ? sNum : 1;
   const e = type === "tv" && Number.isInteger(eNum) && eNum > 0 ? eNum : 1;
 
-  const cacheKey = type === "tv" ? `subidx:v2:tv:${id}:${s}:${e}` : `subidx:v2:movie:${id}`;
+  const addonTag = hashHostsTag(extraHosts);
+  const cacheKey =
+    (type === "tv" ? `subidx:v2:tv:${id}:${s}:${e}` : `subidx:v2:movie:${id}`) + addonTag;
   try {
     const cached = await edgeGet(cacheKey, env.CACHE);
     if (cached) {
@@ -408,47 +471,65 @@ export async function handleApiSubtitles(env: Env, url: URL): Promise<Response> 
   const tracks: SubtitleTrackItem[] = [];
   let upstreamOk = false;
   try {
-    const res = await fetch(stremioUrl, { signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as { subtitles?: RawSub[] } | null;
+    const [osSettled, addonSettled] = await Promise.allSettled([
+      fetch(stremioUrl, { signal: AbortSignal.timeout(8000) }),
+      extraHosts.length ? fetchStremioAddonSubtitles(env, type, imdbId, s, e) : Promise.resolve([]),
+    ]);
+
+    const rawSubs: RawSub[] = [];
+    if (osSettled.status === "fulfilled" && osSettled.value.ok) {
+      const data = (await osSettled.value.json().catch(() => null)) as { subtitles?: RawSub[] } | null;
       if (data && Array.isArray(data.subtitles)) {
         upstreamOk = true;
-        const ar: SubtitleTrackItem[] = [];
-        const en: SubtitleTrackItem[] = [];
-        for (const item of data.subtitles) {
-          const lc = mapLangCode(String(item?.lang || ""));
-          const safeSub = isAllowedSubtitleUrl(String(item?.url || ""));
-          if (!lc || !safeSub) continue;
-          const bucket = lc === "ar" ? ar : en;
-          if (bucket.length >= 3) continue;
-          const idx = bucket.length + 1;
-          bucket.push({
-            id: String(item.id || `${lc}-${idx}`),
-            lang: lc,
-            langCode: lc,
-            label: lc === "ar" ? `العربية (${idx})` : `English (${idx})`,
-            proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}`,
+        rawSubs.push(...data.subtitles);
+      }
+    }
+    if (addonSettled.status === "fulfilled" && addonSettled.value.length > 0) {
+      upstreamOk = true;
+      rawSubs.push(...addonSettled.value);
+    }
+
+    if (rawSubs.length > 0) {
+      const ar: SubtitleTrackItem[] = [];
+      const en: SubtitleTrackItem[] = [];
+      const seenUrls = new Set<string>();
+      for (const item of rawSubs) {
+        const lc = mapLangCode(String(item?.lang || ""));
+        const safeSub = isAllowedSubtitleUrl(String(item?.url || ""), extraHosts);
+        if (!lc || !safeSub) continue;
+        const normalizedUrl = safeSub.toString();
+        if (seenUrls.has(normalizedUrl)) continue;
+        seenUrls.add(normalizedUrl);
+        const bucket = lc === "ar" ? ar : en;
+        const cap = lc === "ar" ? 5 : 3;
+        if (bucket.length >= cap) continue;
+        const idx = bucket.length + 1;
+        bucket.push({
+          id: String(item.id || `${lc}-${idx}`),
+          lang: lc,
+          langCode: lc,
+          label: lc === "ar" ? `العربية (${idx})` : `English (${idx})`,
+          proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(normalizedUrl)}`,
+        });
+      }
+      // No Arabic file anywhere: offer an automatic Arabic translation of the
+      // best available language (English first, then any other language).
+      if (!ar.length) {
+        const pick = pickMtSource(rawSubs, extraHosts);
+        if (pick) {
+          const safeSub = isAllowedSubtitleUrl(String(pick.sub.url), extraHosts)!;
+          const name = LANG_NAMES_AR[pick.code] || pick.code.toUpperCase();
+          ar.push({
+            id: `mt-ar-${pick.code}-${pick.sub.id || "1"}`,
+            lang: "ar",
+            langCode: "ar",
+            label: `العربية (ترجمة آلية من ${name})`,
+            proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}&tr=ar`,
+            machine: true,
           });
         }
-        // No Arabic file anywhere: offer an automatic Arabic translation of the
-        // best available language (English first, then any other language).
-        if (!ar.length) {
-          const pick = pickMtSource(data.subtitles);
-          if (pick) {
-            const safeSub = isAllowedSubtitleUrl(String(pick.sub.url))!;
-            const name = LANG_NAMES_AR[pick.code] || pick.code.toUpperCase();
-            ar.push({
-              id: `mt-ar-${pick.code}-${pick.sub.id || "1"}`,
-              lang: "ar",
-              langCode: "ar",
-              label: `العربية (ترجمة آلية من ${name})`,
-              proxyUrl: `${publicBase}/api/subtitles?src=${encodeURIComponent(safeSub.toString())}&tr=ar`,
-              machine: true,
-            });
-          }
-        }
-        tracks.push(...ar, ...en);
       }
+      tracks.push(...ar, ...en);
     }
   } catch {
     /* fall through with empty tracks */
