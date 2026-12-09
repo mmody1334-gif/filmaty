@@ -130,6 +130,63 @@ const theVision = {
   overview: "",
 };
 
+// "حدوتة" fixtures: TMDB's index treats ة and ه as different words —
+// q=حدوته (the normalized spelling) returns the 4 below WITHOUT the
+// 2026 film, q=حدوتة (raw) returns it. And TMDB holds "حدوته مُرة"
+// twice (89117, 89404 — same show, same year) which rendered as two
+// identical cards in the app.
+const hadoutaMovie = {
+  id: 1658555,
+  media_type: "movie",
+  title: "حدوتة",
+  original_title: "حدوتة",
+  release_date: "2026-11-11",
+  vote_average: 6.5,
+  vote_count: 10,
+  popularity: 4.5,
+  poster_path: "/hadouta.jpg",
+  overview: "",
+};
+
+const hadoutaMorraA = {
+  id: 89117,
+  media_type: "tv",
+  name: "حدوته مُرة",
+  original_name: "حدوته مُرة",
+  first_air_date: "2019-05-06",
+  vote_average: 6.0,
+  vote_count: 0,
+  popularity: 4.09,
+  poster_path: "/morra.jpg",
+  overview: "مسلسل مصري",
+};
+
+const hadoutaMorraB = {
+  id: 89404,
+  media_type: "tv",
+  name: "حدوته مرة",
+  original_name: "حدوته مرة",
+  first_air_date: "2019-05-06",
+  vote_average: 0,
+  vote_count: 0,
+  popularity: 0.5,
+  poster_path: null,
+  overview: "",
+};
+
+const hadoutaMansiyya = {
+  id: 244633,
+  media_type: "tv",
+  name: "حدوتة منسية",
+  original_name: "حدوتة منسية",
+  first_air_date: "2024-01-26",
+  vote_average: 1.0,
+  vote_count: 1,
+  popularity: 2.98,
+  poster_path: "/mansiyya.jpg",
+  overview: "",
+};
+
 const darkExact = {
   id: 9003,
   media_type: "tv",
@@ -212,6 +269,12 @@ function tmdbSearchResult(query: string, lang: string): any[] {
   }
   if (query === "فيجن") {
     return lang === "ar" ? [wandaVisionAr, rahlaVision] : [];
+  }
+  if (query === "حدوتة") {
+    return [hadoutaMovie, hadoutaMansiyya];
+  }
+  if (query === "حدوته") {
+    return [hadoutaMorraA, hadoutaMansiyya, hadoutaMorraB];
   }
   return [];
 }
@@ -559,5 +622,32 @@ test("local index finds WandaVision for q=vision when TMDB and providers find no
     assert.ok(results[0].poster_path, "index hit must carry a poster");
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("normalized-only miss: raw ة query still finds the exact-ة title (حدوتة 2026)", async () => {
+  const restore = installMock();
+  const { env } = mockEnv();
+  try {
+    const { results, source } = await searchTitles(env, "حدوتة");
+    assert.equal(source, "tmdb");
+    const ids = results.map((r) => r.id);
+    assert.ok(ids.includes(1658555), `expected حدوتة (2026) in results, got ${JSON.stringify(ids)}`);
+    assert.equal(results[0].id, 1658555, "exact-title match should rank first");
+  } finally {
+    restore();
+  }
+});
+
+test("same title + same year + same type collapses TMDB duplicate entries (حدوته مُرة)", async () => {
+  const restore = installMock();
+  const { env } = mockEnv();
+  try {
+    const { results } = await searchTitles(env, "حدوتة");
+    const morra = results.filter((r) => r.id === 89117 || r.id === 89404);
+    assert.equal(morra.length, 1, `expected one حدوته مرة card, got ${morra.length}`);
+    assert.equal(morra[0].id, 89117, "keeps the more complete entry");
+  } finally {
+    restore();
   }
 });
