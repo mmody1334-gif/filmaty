@@ -617,7 +617,7 @@ export function vidzeeUrl(
 }
 
 /**
- * Sandbox-compatible (ad-free) embed servers: vidzee, vidsrc.pk, vidsrc.pm, moviesapi.to.
+ * Sandbox-compatible (ad-free) embed servers: vidzee, vidsrc.pk. vidsrc.pm (adware redirect) and moviesapi.to (no DNS) were removed 2026-12-09.
  * Verified live 2026-11-28: embedwave (its web.nxsha.app inner player now
  * refuses to load in a sandbox), 2embed ("Sandbox not allowed"), vidsrc.to /
  * vidsrc.me ("can't be embedded in a sandboxed frame"), vidrock and
@@ -640,8 +640,6 @@ export function buildEmbedServers(
   const defs: Array<[string, string]> = [
     ["vidzee", vidzeeUrl(type, tmdbId, s, e)],
     ["vidsrc-pk", tv ? `https://embed.vidsrc.pk/tv/${tmdbId}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${tmdbId}`],
-    ["vidsrc-pm", tv ? `https://vidsrc.pm/embed/tv/${tmdbId}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${tmdbId}`],
-    ["moviesapi", tv ? `https://moviesapi.to/tv/${tmdbId}-${s}-${e}` : `https://moviesapi.to/movie/${tmdbId}`],
   ];
   return defs.map(([name, stream]) => ({
     name,
