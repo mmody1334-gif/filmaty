@@ -37,7 +37,13 @@ import { getServerPenalties, recordServerReport } from "./engine/serverhealth.ts
 import { archiveResolvedStreamD1 } from "./engine/db.ts";
 import { handleApiSubtitles } from "./engine/subtitles.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
-import { getConfiguredLiveChannels, getMatches, getXtreamLiveChannels, isValidMatchDate } from "./engine/matches.ts";
+import {
+  getConfiguredLiveChannels,
+  getMatches,
+  getXtreamLiveChannels,
+  isValidMatchDate,
+  resolveXtreamLivePlayUrl,
+} from "./engine/matches.ts";
 import {
   getAdminSettings,
   saveAdminSettings,
@@ -192,12 +198,21 @@ export default {
     }
 
     if (url.pathname === "/api/live-channels" && request.method === "GET") {
-      const publicBase = env.PUBLIC_BASE || url.origin;
       const [configured, xtream] = await Promise.all([
         Promise.resolve(getConfiguredLiveChannels(env)),
-        getXtreamLiveChannels(env, publicBase),
+        getXtreamLiveChannels(env),
       ]);
       return jsonResponse({ ok: true, channels: [...configured, ...xtream] }, 200);
+    }
+
+    if (url.pathname === "/api/live-play" && request.method === "GET") {
+      const id = (url.searchParams.get("id") || "").trim();
+      const m = /^xt-(\d+)$/.exec(id);
+      if (!m) return jsonResponse({ ok: false, error: "invalid_channel_id" }, 400);
+      const title = (url.searchParams.get("name") || "Live TV").slice(0, 80);
+      const stream = await resolveXtreamLivePlayUrl(env, m[1], env.PUBLIC_BASE || url.origin, title);
+      if (!stream) return jsonResponse({ ok: false, error: "channel_unavailable" }, 404);
+      return jsonResponse({ ok: true, stream }, 200);
     }
 
     if (url.pathname === "/api/public-settings" && request.method === "GET") {

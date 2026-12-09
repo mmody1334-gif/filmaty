@@ -63,14 +63,21 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
       signal: AbortSignal.timeout(25000),
     });
 
+    const finalUrl = upstream.url || targetUrl;
     const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
-    const isM3u8 = payload.k === "hls" || targetUrl.includes(".m3u8") || contentType.includes("mpegurl");
+    const looksLikeSegment =
+      /\.(ts|m4s|mp4|aac|key)(\?|$)/i.test(finalUrl) ||
+      contentType.includes("mp2t") ||
+      contentType.includes("video/");
+    const isM3u8 =
+      !looksLikeSegment &&
+      (contentType.includes("mpegurl") || /\.m3u8(\?|$)/i.test(finalUrl) || payload.k === "hls");
 
     if (isM3u8 && upstream.ok && request.method === "GET") {
       const playlistText = await upstream.text();
       const rewritten = await rewriteHlsPlaylist(
         playlistText,
-        targetUrl,
+        finalUrl,
         url.origin,
         secret,
         payload.r,
@@ -124,7 +131,7 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
 
     // Default video content type if generic octet-stream
     if (!responseHeaders.has("content-type") || responseHeaders.get("content-type")?.includes("octet-stream")) {
-      responseHeaders.set("content-type", "video/mp4");
+      responseHeaders.set("content-type", /\.ts(\?|$)/i.test(finalUrl) ? "video/mp2t" : "video/mp4");
     }
 
     // Force a file download when requested (?dl=1). Range support above is
@@ -178,14 +185,15 @@ export async function rewriteHlsPlaylist(
           const m = trimmed.match(/URI="([^"]+)"/);
           if (m) {
             const abs = new URL(m[1], base).href;
-            const tok = await signToken({ u: abs, r: referer, n: title, k: "hls", e: exp }, secret);
+            const tok = await signToken({ u: abs, r: referer, n: title, k: "mp4", e: exp }, secret);
             return trimmed.replace(/URI="([^"]+)"/, `URI="${proxyOrigin}/stream?t=${encodeURIComponent(tok)}"`);
           }
         }
         return line;
       }
       const absUrl = new URL(trimmed, base).href;
-      const tok = await signToken({ u: absUrl, r: referer, n: title, k: "hls", e: exp }, secret);
+      const segKind: "hls" | "mp4" = /\.m3u8(\?|$)/i.test(absUrl) ? "hls" : "mp4";
+      const tok = await signToken({ u: absUrl, r: referer, n: title, k: segKind, e: exp }, secret);
       return `${proxyOrigin}/stream?t=${encodeURIComponent(tok)}`;
     }),
   );

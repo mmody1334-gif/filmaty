@@ -11,6 +11,7 @@
   <title>فيلماتي | سينما وأفلام ومسلسلات بجودة فائقة</title>
   <!-- Telegram WebApp JS -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -6304,6 +6305,7 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
       </div>
       <video id="matchesVideo" class="w-full aspect-video bg-black" controls playsinline></video>
       <iframe id="matchesIframe" class="hidden w-full aspect-video bg-black border-0" allowfullscreen allow="autoplay; fullscreen; encrypted-media"></iframe>
+      <div id="matchesQuickSwitcher" class="hidden flex gap-1.5 overflow-x-auto px-3 py-2 bg-neutral-950 border-t border-neutral-800"></div>
     </div>
 
     <div class="p-4 sm:p-6 space-y-4">
@@ -6378,26 +6380,87 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
     playerWrap.classList.add('hidden');
   }
 
-  function playLiveChannel(ch) {
-    if (!ch || !/^https?:\/\//i.test(ch.url || '')) return;
+  function ensureHlsJs() {
+    if (typeof window.Hls !== 'undefined') return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+      s.onload = () => resolve(typeof window.Hls !== 'undefined');
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+  }
+
+  function renderQuickSwitcher(activeCh) {
+    const bar = document.getElementById('matchesQuickSwitcher');
+    if (!bar) return;
+    const sports = allChannels().filter((c) => {
+      const txt = `${c.name || ''} ${c.group || ''}`.toLowerCase();
+      if (/movie|film|drama|series|kids|doc|earth|nature|gourmet|box\s*office/.test(txt)) return false;
+      return /bein|بي\s*ان|ssc|sport|رياض|alkass|كأس|ad\s*sport/.test(txt);
+    }).slice(0, 18);
+    if (!sports.length) { bar.classList.add('hidden'); return; }
+    bar.innerHTML = sports.map((c) => {
+      const active = activeCh && c.id === activeCh.id;
+      return `<button type="button" data-chid="${esc(c.id)}" class="qch-btn shrink-0 px-2.5 py-1 rounded text-[11px] font-bold ${active ? 'bg-[#e50914] text-white' : 'bg-neutral-800 text-neutral-300 hover:text-white'}">${esc(c.name)}</button>`;
+    }).join('');
+    bar.classList.remove('hidden');
+    bar.querySelectorAll('.qch-btn').forEach((b) => b.addEventListener('click', () => {
+      const found = sports.find((x) => String(x.id) === b.dataset.chid);
+      if (found) playLiveChannel(found);
+    }));
+  }
+
+  async function playLiveChannel(ch) {
+    if (!ch) return;
     stopLivePlayer();
-    playerTitle.textContent = ch.name || 'بث مباشر';
+    playerTitle.textContent = `⏳ جاري تشغيل: ${ch.name || 'بث مباشر'}...`;
     playerWrap.classList.remove('hidden');
+    renderQuickSwitcher(ch);
+
+    let streamUrl = ch.url || '';
+    if (!streamUrl && ch.id && String(ch.id).startsWith('xt-')) {
+      try {
+        const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+        const r = await fetch(`${base}/api/live-play?id=${encodeURIComponent(ch.id)}&name=${encodeURIComponent(ch.name || '')}`);
+        const d = await r.json().catch(() => null);
+        if (d && d.ok && d.stream) streamUrl = d.stream;
+      } catch {}
+    }
+    if (!streamUrl || (!streamUrl.startsWith('/') && !/^https?:\/\//i.test(streamUrl))) {
+      playerTitle.textContent = `❌ تعذر جلب رابط البث: ${ch.name || ''}`;
+      return;
+    }
+
+    playerTitle.textContent = ch.name || 'بث مباشر';
     if (ch.kind === 'embed') {
       videoEl.classList.add('hidden');
       iframeEl.classList.remove('hidden');
-      iframeEl.src = ch.url;
+      iframeEl.src = streamUrl;
       return;
     }
     iframeEl.classList.add('hidden');
     videoEl.classList.remove('hidden');
-    if (typeof Hls !== 'undefined' && Hls.isSupported() && (ch.kind === 'hls' || ch.url.includes('.m3u8'))) {
-      matchesHls = new Hls({ capLevelToPlayerSize: true });
-      matchesHls.loadSource(ch.url);
+    const hasHls = await ensureHlsJs();
+    if (hasHls && window.Hls.isSupported() && (ch.kind === 'hls' || streamUrl.includes('.m3u8') || streamUrl.includes('/stream?t='))) {
+      matchesHls = new window.Hls({ capLevelToPlayerSize: true });
+      let recoveries = 0;
+      matchesHls.on(window.Hls.Events.ERROR, (_ev, data) => {
+        if (!data || !data.fatal) return;
+        if (recoveries < 2) {
+          recoveries += 1;
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) matchesHls.startLoad();
+          else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) matchesHls.recoverMediaError();
+          return;
+        }
+        playerTitle.textContent = `❌ تعذر تشغيل القناة الآن: ${ch.name || ''} (جرّب قناة بديلة أسفل المشغل)`;
+        matchesHls.destroy();
+      });
+      matchesHls.loadSource(streamUrl);
       matchesHls.attachMedia(videoEl);
-      matchesHls.on(Hls.Events.MANIFEST_PARSED, () => videoEl.play().catch(() => {}));
+      matchesHls.on(window.Hls.Events.MANIFEST_PARSED, () => videoEl.play().catch(() => {}));
     } else {
-      videoEl.src = ch.url;
+      videoEl.src = streamUrl;
       videoEl.play().catch(() => {});
     }
   }
@@ -6409,9 +6472,11 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
     const prev = sel.value;
     const scoreGroup = (g) => {
       const l = g.toLowerCase();
-      if (/bein|بي\s*ان/.test(l)) return 0;
-      if (/sport|رياض|ssc|kass|كأس|ad\s*sport|أبوظبي/.test(l)) return 1;
-      return 2;
+      const nonSport = /movie|film|drama|series|kids|doc|earth|nature|gourmet|box\s*office/.test(l);
+      if (!nonSport && /bein.*sport|بي\s*ان\s*سبورت/.test(l)) return 0;
+      if (!nonSport && /ssc|ad\s*sport|alkass|كأس|sport|رياض/.test(l)) return 1;
+      if (/bein|بي\s*ان/.test(l)) return 2;
+      return 3;
     };
     const groups = [...new Set(allChannels().map((c) => c.group).filter(Boolean))].sort((a, b) => {
       const d = scoreGroup(a) - scoreGroup(b);
@@ -6425,15 +6490,17 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
   function pickChannelForMatch(m) {
     const chs = allChannels();
     if (!chs.length) return null;
+    const sportsOnly = chs.filter((c) => !/movie|film|drama|series|kids|doc|earth|nature|gourmet|box\s*office/i.test(`${c.name || ''} ${c.group || ''}`));
+    const pool = sportsOnly.length ? sportsOnly : chs;
     const isSaudi = m && m.leagueSlug === 'ksa.1';
     const patterns = isSaudi
-      ? [/ssc/i, /bein|بي\s*ان/i, /sport|رياض/i]
-      : [/bein.*(?:1|hd|sport)/i, /bein|بي\s*ان/i, /sport|رياض|ssc/i];
+      ? [/ssc/i, /bein.*sport/i, /bein|بي\s*ان/i, /sport|رياض/i]
+      : [/bein.*sport.*(?:1|hd)/i, /bein.*sport/i, /bein|بي\s*ان/i, /ssc|sport|رياض/i];
     for (const re of patterns) {
-      const hit = chs.find((c) => re.test(`${c.name || ''} ${c.group || ''}`));
+      const hit = pool.find((c) => re.test(`${c.name || ''} ${c.group || ''}`));
       if (hit) return hit;
     }
-    return chs[0];
+    return pool[0];
   }
 
   function renderChannels() {

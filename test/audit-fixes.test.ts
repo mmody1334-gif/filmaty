@@ -235,7 +235,7 @@ test("GET /api/matches normalizes ESPN scoreboard and GET /api/live-channels par
   }
 });
 
-test("GET /api/live-channels fetches Xtream live streams when XTREAM_* env vars are set", async () => {
+test("GET /api/live-channels hides credentials and GET /api/live-play returns signed stream URL", async () => {
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input: any) => {
     const url = String(input);
@@ -256,7 +256,7 @@ test("GET /api/live-channels fetches Xtream live streams when XTREAM_* env vars 
       BOT_TOKEN: "t",
       TMDB_KEY: "k",
       PUBLIC_BASE: BASE,
-      XTREAM_HOST: "https://xt.example.com",
+      XTREAM_HOST: "http://xt.example.com",
       XTREAM_USER: "u1",
       XTREAM_PASS: "p1",
     } as any;
@@ -264,9 +264,62 @@ test("GET /api/live-channels fetches Xtream live streams when XTREAM_* env vars 
     assert.equal(res.status, 200);
     const body = (await res.json()) as any;
     assert.equal(body.channels.length, 1);
+    assert.equal(body.channels[0].id, "xt-101");
     assert.equal(body.channels[0].name, "Sport HD");
     assert.equal(body.channels[0].group, "Sports");
-    assert.equal(body.channels[0].url, "https://xt.example.com/live/u1/p1/101.m3u8");
+    assert.equal(body.channels[0].url, undefined, "credentials must never be exposed in /api/live-channels");
+
+    const playRes = await worker.fetch(new Request(`${BASE}/api/live-play?id=xt-101&name=Sport`), env, {} as any);
+    assert.equal(playRes.status, 200);
+    const playBody = (await playRes.json()) as any;
+    assert.ok(playBody.stream.startsWith(`${BASE}/stream?t=`));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("handleStreamProxy resolves redirects for M3U8 and streams binary .ts segments untouched", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: any) => {
+    const url = String(input);
+    if (url === "http://lb.example.com/live/u/p/10.m3u8") {
+      const r = new Response("#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n", {
+        status: 200,
+        headers: { "content-type": "application/x-mpegurl" },
+      });
+      Object.defineProperty(r, "url", { value: "http://edge2.example.com/hls/10.m3u8" });
+      return r;
+    }
+    if (url === "http://edge2.example.com/hls/seg0.ts") {
+      const tsBytes = new Uint8Array([0x47, 0x40, 0x00, 0x10]);
+      return new Response(tsBytes, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+    return new Response("unexpected: " + url, { status: 404 });
+  };
+  try {
+    const tok = await signToken(
+      { u: "http://lb.example.com/live/u/p/10.m3u8", n: "Live", k: "hls", e: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET,
+    );
+    const m3u8Res = await handleStreamProxy(new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`), SECRET);
+    assert.equal(m3u8Res.status, 200);
+    const playlist = await m3u8Res.text();
+    const segLine = playlist.split("\n").find((l) => l.startsWith(`${BASE}/stream?t=`));
+    assert.ok(segLine, "expected rewritten segment proxy URL");
+
+    const segTok = decodeURIComponent(new URL(segLine).searchParams.get("t") || "");
+    const segPayload = await verifyToken(segTok, SECRET);
+    assert.equal(segPayload?.u, "http://edge2.example.com/hls/seg0.ts", "must resolve relative segment against redirected edge host");
+    assert.equal(segPayload?.k, "mp4");
+
+    const segRes = await handleStreamProxy(new Request(segLine), SECRET);
+    assert.equal(segRes.status, 200);
+    assert.equal(segRes.headers.get("content-type"), "video/mp2t");
+    const segBuf = new Uint8Array(await segRes.arrayBuffer());
+    assert.deepEqual([...segBuf], [0x47, 0x40, 0x00, 0x10]);
   } finally {
     globalThis.fetch = origFetch;
   }
