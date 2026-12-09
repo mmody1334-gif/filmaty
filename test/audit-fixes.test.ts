@@ -174,3 +174,63 @@ test("GET /api/profile accepts X-Filmaty-Pin header and isolates PIN lockouts pe
   assert.equal(okBody.locked, undefined);
   assert.equal(okBody.hasPin, true);
 });
+
+test("GET /api/matches normalizes ESPN scoreboard and GET /api/live-channels parses LIVE_CHANNELS_JSON", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input: any) => {
+    const url = String(input);
+    if (url.includes("site.api.espn.com")) {
+      return new Response(
+        JSON.stringify({
+          events: [
+            {
+              id: "m1",
+              date: "2026-12-09T19:00Z",
+              season: { slug: "uefa.champions" },
+              status: { displayClock: "65'", type: { state: "in", shortDetail: "65'" } },
+              competitions: [
+                {
+                  competitors: [
+                    { homeAway: "home", score: "2", team: { displayName: "Real Madrid", shortDisplayName: "RMA", logo: "https://a.espncdn.com/rma.png" } },
+                    { homeAway: "away", score: "1", team: { displayName: "Bayern", shortDisplayName: "BAY", logo: "https://a.espncdn.com/bay.png" } },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+  try {
+    const env = {
+      SIGNING_SECRET: SECRET,
+      BOT_TOKEN: "t",
+      TMDB_KEY: "k",
+      PUBLIC_BASE: BASE,
+      LIVE_CHANNELS_JSON: JSON.stringify([
+        { id: "c1", name: "Sports 1", url: "https://example.com/live.m3u8", kind: "hls" },
+        { id: "bad", name: "Bad", url: "javascript:alert(1)" },
+      ]),
+    } as any;
+
+    const mRes = await worker.fetch(new Request(`${BASE}/api/matches?date=20261209`), env, {} as any);
+    assert.equal(mRes.status, 200);
+    const mBody = (await mRes.json()) as any;
+    assert.equal(mBody.ok, true);
+    assert.equal(mBody.matches.length, 1);
+    assert.equal(mBody.matches[0].league, "دوري أبطال أوروبا");
+    assert.equal(mBody.matches[0].state, "in");
+    assert.equal(mBody.matches[0].home.score, "2");
+
+    const cRes = await worker.fetch(new Request(`${BASE}/api/live-channels`), env, {} as any);
+    assert.equal(cRes.status, 200);
+    const cBody = (await cRes.json()) as any;
+    assert.equal(cBody.channels.length, 1);
+    assert.equal(cBody.channels[0].name, "Sports 1");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

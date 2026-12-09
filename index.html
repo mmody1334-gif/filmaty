@@ -342,6 +342,9 @@
         <button id="btnCalendar" type="button" aria-label="جدول الحلقات والأفلام" title="جدول الحلقات والأفلام" class="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-white text-xs font-bold transition cursor-pointer">
           <span>📅</span><span class="hidden sm:inline">الجدول</span>
         </button>
+        <button id="btnMatches" type="button" aria-label="جدول المباريات والبث المباشر" title="جدول المباريات والبث المباشر" class="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-emerald-500 text-xs font-bold transition cursor-pointer">
+          <span>⚽</span><span class="hidden sm:inline">المباريات</span>
+        </button>
         <button id="profileBtn" type="button" class="min-h-[44px] flex items-center gap-1.5 px-2.5 sm:px-3.5 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-white text-xs font-bold transition cursor-pointer">
           <span id="profileBtnAvatar" class="w-5 h-5 rounded bg-[#e50914] text-white text-[11px] font-black flex items-center justify-center shrink-0" aria-hidden="true">👤</span>
           <span id="profileBtnLabel" class="max-w-[76px] sm:max-w-[140px] truncate">دخول يوزر</span>
@@ -6116,7 +6119,7 @@ document.querySelectorAll('#fmDock button').forEach(function(b){b.addEventListen
 <script>
 (function(){
  var bg=document.getElementById('fmBg'),layers=bg.children,cur=0,map={},last='';
- var IBG='https://image.tmdb.org/t/p/w1280';
+ var IBG=(typeof API_BASE!=='undefined'?API_BASE:'https://filmaty.hudhaifa-bio.workers.dev')+'/img/w1280';
  function index(){try{Object.keys(homeData||{}).forEach(function(k){var a=homeData[k];if(Array.isArray(a))a.forEach(function(it){if(it&&it.id&&it.backdrop_path)map[it.id]=it.backdrop_path})});
   if(typeof heroItems!=='undefined')heroItems.forEach(function(it){if(it.backdrop_path)map[it.id]=it.backdrop_path})}catch(e){}}
  function set(u,poster){if(!u||u===last)return;last=u;var n=1-cur;layers[n].classList.toggle('p',!!poster);layers[n].style.backgroundImage='url('+u+')';layers[n].classList.add('on');layers[cur].classList.remove('on');cur=n}
@@ -6276,6 +6279,239 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
   box.querySelector('.fmcl-btn').addEventListener('click',function(){ try{ localStorage.setItem(K,'1'); }catch(e){} });
   box.classList.add('on');
  }catch(e){}
+})();
+</script>
+<div id="matchesModal" class="fixed inset-0 z-50 hidden bg-black/90 backdrop-blur-md overflow-y-auto p-3 sm:p-6">
+  <div class="max-w-5xl mx-auto bg-[#121212] border border-neutral-800 rounded-2xl overflow-hidden shadow-2xl">
+    <div class="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-neutral-800 bg-[#181818]">
+      <div class="flex items-center gap-2.5">
+        <span class="text-2xl">⚽</span>
+        <div>
+          <h3 class="text-base sm:text-lg font-black text-white">مركز المباريات والبث المباشر</h3>
+          <p class="text-[11px] text-neutral-400">جدول المباريات الحي + مشغل قنواتك الخاصة (HLS)</p>
+        </div>
+      </div>
+      <button id="matchesCloseBtn" type="button" class="min-w-[44px] min-h-[44px] rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white font-bold">✕</button>
+    </div>
+
+    <div id="matchesPlayerWrap" class="hidden bg-black border-b border-neutral-800">
+      <div class="flex items-center justify-between px-4 py-2 bg-neutral-900 text-xs">
+        <span id="matchesPlayerTitle" class="font-bold text-white truncate"></span>
+        <button id="matchesPlayerClose" type="button" class="px-2.5 py-1 rounded bg-neutral-800 text-neutral-300 hover:text-white">إغلاق المشغل</button>
+      </div>
+      <video id="matchesVideo" class="w-full aspect-video bg-black" controls playsinline></video>
+      <iframe id="matchesIframe" class="hidden w-full aspect-video bg-black border-0" allowfullscreen allow="autoplay; fullscreen; encrypted-media"></iframe>
+    </div>
+
+    <div class="p-4 sm:p-6 space-y-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" data-mdate="-1" class="mdate-btn px-3.5 py-2 rounded-lg bg-neutral-800 text-neutral-300 text-xs font-bold">أمس</button>
+        <button type="button" data-mdate="0" class="mdate-btn px-3.5 py-2 rounded-lg bg-[#e50914] text-white text-xs font-black">اليوم</button>
+        <button type="button" data-mdate="1" class="mdate-btn px-3.5 py-2 rounded-lg bg-neutral-800 text-neutral-300 text-xs font-bold">غداً</button>
+        <button type="button" id="matchesLiveOnlyBtn" class="px-3.5 py-2 rounded-lg bg-neutral-800 text-neutral-300 text-xs font-bold">🔴 مباشر الآن</button>
+        <button type="button" id="matchesChannelsTabBtn" class="px-3.5 py-2 rounded-lg bg-neutral-800 text-emerald-400 text-xs font-bold mr-auto">📡 قنواتي (البث المباشر)</button>
+      </div>
+
+      <div id="matchesChannelsPanel" class="hidden space-y-3 bg-[#181818] p-4 rounded-xl border border-neutral-800">
+        <form id="addChannelForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input id="chNameInput" type="text" required placeholder="اسم القناة (مثال: الرياضية 1)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs">
+          <input id="chUrlInput" type="url" required placeholder="رابط البث (https://.../stream.m3u8)" class="sm:col-span-2 px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs" dir="ltr">
+          <button type="submit" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black">+ إضافة قناة</button>
+        </form>
+        <div id="channelsList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+      </div>
+
+      <div id="matchesList" class="space-y-2.5"></div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const modal = document.getElementById('matchesModal');
+  const openBtn = document.getElementById('btnMatches');
+  const closeBtn = document.getElementById('matchesCloseBtn');
+  const listEl = document.getElementById('matchesList');
+  const chPanel = document.getElementById('matchesChannelsPanel');
+  const chListEl = document.getElementById('channelsList');
+  const chTabBtn = document.getElementById('matchesChannelsTabBtn');
+  const liveOnlyBtn = document.getElementById('matchesLiveOnlyBtn');
+  const playerWrap = document.getElementById('matchesPlayerWrap');
+  const playerTitle = document.getElementById('matchesPlayerTitle');
+  const videoEl = document.getElementById('matchesVideo');
+  const iframeEl = document.getElementById('matchesIframe');
+  const CH_KEY = 'filmaty:live-channels:v1';
+  let dateOffset = 0;
+  let liveOnly = false;
+  let matchesHls = null;
+  let serverChannels = [];
+
+  if (!modal || !openBtn) return;
+  const esc = (s) => (typeof escHtml === 'function' ? escHtml(s) : String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])));
+  const yyyymmdd = (offset) => {
+    const d = new Date(Date.now() + offset * 86400000);
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const readLocalChannels = () => {
+    try { const a = JSON.parse(localStorage.getItem(CH_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+  };
+  const saveLocalChannels = (arr) => {
+    try { localStorage.setItem(CH_KEY, JSON.stringify(arr.slice(0, 100))); } catch {}
+  };
+  const allChannels = () => [...serverChannels, ...readLocalChannels()];
+
+  function stopLivePlayer() {
+    if (matchesHls) { try { matchesHls.destroy(); } catch {} matchesHls = null; }
+    if (videoEl) { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }
+    if (iframeEl) { iframeEl.src = 'about:blank'; iframeEl.classList.add('hidden'); }
+    playerWrap.classList.add('hidden');
+  }
+
+  function playLiveChannel(ch) {
+    if (!ch || !/^https?:\/\//i.test(ch.url || '')) return;
+    stopLivePlayer();
+    playerTitle.textContent = ch.name || 'بث مباشر';
+    playerWrap.classList.remove('hidden');
+    if (ch.kind === 'embed') {
+      videoEl.classList.add('hidden');
+      iframeEl.classList.remove('hidden');
+      iframeEl.src = ch.url;
+      return;
+    }
+    iframeEl.classList.add('hidden');
+    videoEl.classList.remove('hidden');
+    if (typeof Hls !== 'undefined' && Hls.isSupported() && (ch.kind === 'hls' || ch.url.includes('.m3u8'))) {
+      matchesHls = new Hls({ capLevelToPlayerSize: true });
+      matchesHls.loadSource(ch.url);
+      matchesHls.attachMedia(videoEl);
+      matchesHls.on(Hls.Events.MANIFEST_PARSED, () => videoEl.play().catch(() => {}));
+    } else {
+      videoEl.src = ch.url;
+      videoEl.play().catch(() => {});
+    }
+  }
+
+  function renderChannels() {
+    const list = allChannels();
+    if (!list.length) {
+      chListEl.innerHTML = '<p class="col-span-full text-xs text-neutral-400">لا توجد قنوات مضافة بعد. أضف رابط بث .m3u8 الخاص بك بالأعلى.</p>';
+      return;
+    }
+    chListEl.innerHTML = list.map((ch, idx) => `
+      <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-neutral-900 border border-neutral-800">
+        <button type="button" class="ch-play-btn flex-1 text-right text-xs font-bold text-white hover:text-emerald-400 truncate" data-idx="${idx}">▶ ${esc(ch.name)}</button>
+        ${idx >= serverChannels.length ? `<button type="button" class="ch-del-btn px-2 py-1 rounded bg-neutral-800 text-red-400 text-[11px]" data-lidx="${idx - serverChannels.length}">حذف</button>` : ''}
+      </div>
+    `).join('');
+    chListEl.querySelectorAll('.ch-play-btn').forEach((b) => b.addEventListener('click', () => playLiveChannel(list[Number(b.dataset.idx)])));
+    chListEl.querySelectorAll('.ch-del-btn').forEach((b) => b.addEventListener('click', () => {
+      const local = readLocalChannels();
+      local.splice(Number(b.dataset.lidx), 1);
+      saveLocalChannels(local);
+      renderChannels();
+    }));
+  }
+
+  async function loadMatches() {
+    chPanel.classList.add('hidden');
+    listEl.classList.remove('hidden');
+    listEl.innerHTML = '<p class="text-center py-8 text-xs text-neutral-400">جاري تحميل جدول المباريات...</p>';
+    try {
+      const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+      const res = await fetch(`${base}/api/matches?date=${yyyymmdd(dateOffset)}`);
+      const data = await res.json().catch(() => null);
+      let items = (data && Array.isArray(data.matches)) ? data.matches : [];
+      if (liveOnly) items = items.filter((m) => m.state === 'in');
+      if (!items.length) {
+        listEl.innerHTML = '<p class="text-center py-8 text-xs text-neutral-400">لا توجد مباريات مطابقة لهذا اليوم.</p>';
+        return;
+      }
+      listEl.innerHTML = items.map((m) => {
+        const dt = m.startTime ? new Date(m.startTime) : null;
+        const timeStr = dt && !isNaN(dt.getTime()) ? dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        const badge = m.state === 'in'
+          ? `<span class="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-black">🔴 مباشر ${esc(m.clock || m.detail)}</span>`
+          : m.state === 'post'
+            ? `<span class="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 text-[11px] font-bold">انتهت</span>`
+            : `<span class="px-2 py-0.5 rounded bg-neutral-800 text-amber-400 text-[11px] font-bold">${esc(timeStr || m.detail)}</span>`;
+        const score = m.state === 'pre' ? 'VS' : `${esc(m.home.score)} - ${esc(m.away.score)}`;
+        return `
+          <div class="match-card p-3 sm:p-4 rounded-xl bg-[#181818] border border-neutral-800 hover:border-neutral-600 cursor-pointer transition">
+            <div class="flex items-center justify-between text-[11px] text-neutral-400 mb-2">
+              <span class="font-bold text-neutral-300">${esc(m.league)}</span>
+              ${badge}
+            </div>
+            <div class="grid grid-cols-3 items-center gap-2 text-center">
+              <div class="flex items-center justify-end gap-2 min-w-0">
+                <span class="text-xs sm:text-sm font-bold text-white truncate">${esc(m.home.name)}</span>
+                ${m.home.logo ? `<img src="${esc(m.home.logo)}" alt="" class="w-6 h-6 object-contain shrink-0">` : ''}
+              </div>
+              <div class="text-sm sm:text-base font-black text-white">${score}</div>
+              <div class="flex items-center justify-start gap-2 min-w-0">
+                ${m.away.logo ? `<img src="${esc(m.away.logo)}" alt="" class="w-6 h-6 object-contain shrink-0">` : ''}
+                <span class="text-xs sm:text-sm font-bold text-white truncate">${esc(m.away.name)}</span>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+      listEl.querySelectorAll('.match-card').forEach((card) => card.addEventListener('click', () => {
+        const chs = allChannels();
+        if (chs.length) {
+          chPanel.classList.remove('hidden');
+          renderChannels();
+        } else {
+          chTabBtn.click();
+        }
+      }));
+    } catch {
+      listEl.innerHTML = '<p class="text-center py-8 text-xs text-red-400">تعذر تحميل جدول المباريات.</p>';
+    }
+  }
+
+  openBtn.addEventListener('click', async () => {
+    modal.classList.remove('hidden');
+    try {
+      const base = typeof API_BASE !== 'undefined' ? API_BASE : '';
+      const r = await fetch(`${base}/api/live-channels`);
+      const d = await r.json().catch(() => null);
+      if (d && Array.isArray(d.channels)) serverChannels = d.channels;
+    } catch {}
+    loadMatches();
+  });
+  closeBtn.addEventListener('click', () => { stopLivePlayer(); modal.classList.add('hidden'); });
+  document.getElementById('matchesPlayerClose')?.addEventListener('click', stopLivePlayer);
+  modal.querySelectorAll('.mdate-btn').forEach((b) => b.addEventListener('click', () => {
+    dateOffset = Number(b.dataset.mdate);
+    modal.querySelectorAll('.mdate-btn').forEach((x) => {
+      x.classList.toggle('bg-[#e50914]', x === b);
+      x.classList.toggle('text-white', x === b);
+      x.classList.toggle('bg-neutral-800', x !== b);
+      x.classList.toggle('text-neutral-300', x !== b);
+    });
+    loadMatches();
+  }));
+  liveOnlyBtn?.addEventListener('click', () => {
+    liveOnly = !liveOnly;
+    liveOnlyBtn.classList.toggle('bg-red-600', liveOnly);
+    liveOnlyBtn.classList.toggle('text-white', liveOnly);
+    loadMatches();
+  });
+  chTabBtn?.addEventListener('click', () => {
+    chPanel.classList.remove('hidden');
+    listEl.classList.add('hidden');
+    renderChannels();
+  });
+  document.getElementById('addChannelForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = document.getElementById('chNameInput').value.trim();
+    const url = document.getElementById('chUrlInput').value.trim();
+    if (!name || !/^https?:\/\//i.test(url)) return;
+    const local = readLocalChannels();
+    local.push({ id: String(Date.now()), name, url, kind: url.includes('.mp4') ? 'mp4' : 'hls' });
+    saveLocalChannels(local);
+    document.getElementById('chNameInput').value = '';
+    document.getElementById('chUrlInput').value = '';
+    renderChannels();
+  });
 })();
 </script>
 </body>
