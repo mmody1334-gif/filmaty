@@ -6316,12 +6316,21 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
       </div>
 
       <div id="matchesChannelsPanel" class="hidden space-y-3 bg-[#181818] p-4 rounded-xl border border-neutral-800">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="chSearchInput" type="search" placeholder="🔍 ابحث عن قناة (مثال: beIN أو SSC)..." class="sm:col-span-2 px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs">
+          <select id="chGroupSelect" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs">
+            <option value="">كل التصنيفات</option>
+          </select>
+        </div>
         <form id="addChannelForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
           <input id="chNameInput" type="text" required placeholder="اسم القناة (مثال: الرياضية 1)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs">
           <input id="chUrlInput" type="url" required placeholder="رابط البث (https://.../stream.m3u8)" class="sm:col-span-2 px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs" dir="ltr">
           <button type="submit" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black">+ إضافة قناة</button>
         </form>
         <div id="channelsList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+        <div id="chMoreWrap" class="hidden text-center pt-2">
+          <button id="chMoreBtn" type="button" class="px-4 py-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold">عرض المزيد</button>
+        </div>
       </div>
 
       <div id="matchesList" class="space-y-2.5"></div>
@@ -6393,26 +6402,57 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
     }
   }
 
+  let chLimit = 60;
+  function populateChannelGroups() {
+    const sel = document.getElementById('chGroupSelect');
+    if (!sel) return;
+    const prev = sel.value;
+    const groups = [...new Set(allChannels().map((c) => c.group).filter(Boolean))].sort();
+    sel.innerHTML = '<option value="">كل التصنيفات (' + allChannels().length + ')</option>' +
+      groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+    if (groups.includes(prev)) sel.value = prev;
+  }
+
   function renderChannels() {
-    const list = allChannels();
-    if (!list.length) {
-      chListEl.innerHTML = '<p class="col-span-full text-xs text-neutral-400">لا توجد قنوات مضافة بعد. أضف رابط بث .m3u8 الخاص بك بالأعلى.</p>';
+    const q = (document.getElementById('chSearchInput')?.value || '').trim().toLowerCase();
+    const grp = document.getElementById('chGroupSelect')?.value || '';
+    const full = allChannels();
+    const filtered = full.filter((ch) => {
+      if (grp && ch.group !== grp) return false;
+      if (q && !(ch.name || '').toLowerCase().includes(q) && !(ch.group || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const moreWrap = document.getElementById('chMoreWrap');
+    if (!filtered.length) {
+      chListEl.innerHTML = '<p class="col-span-full text-xs text-neutral-400">لا توجد قنوات مطابقة.</p>';
+      moreWrap?.classList.add('hidden');
       return;
     }
-    chListEl.innerHTML = list.map((ch, idx) => `
+    const visible = filtered.slice(0, chLimit);
+    chListEl.innerHTML = visible.map((ch) => {
+      const idx = full.indexOf(ch);
+      const isLocal = idx >= serverChannels.length;
+      return `
       <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-neutral-900 border border-neutral-800">
         <button type="button" class="ch-play-btn flex-1 text-right text-xs font-bold text-white hover:text-emerald-400 truncate" data-idx="${idx}">▶ ${esc(ch.name)}</button>
-        ${idx >= serverChannels.length ? `<button type="button" class="ch-del-btn px-2 py-1 rounded bg-neutral-800 text-red-400 text-[11px]" data-lidx="${idx - serverChannels.length}">حذف</button>` : ''}
-      </div>
-    `).join('');
-    chListEl.querySelectorAll('.ch-play-btn').forEach((b) => b.addEventListener('click', () => playLiveChannel(list[Number(b.dataset.idx)])));
+        ${isLocal ? `<button type="button" class="ch-del-btn px-2 py-1 rounded bg-neutral-800 text-red-400 text-[11px]" data-lidx="${idx - serverChannels.length}">حذف</button>` : ''}
+      </div>`;
+    }).join('');
+    if (moreWrap) {
+      moreWrap.classList.toggle('hidden', filtered.length <= chLimit);
+    }
+    chListEl.querySelectorAll('.ch-play-btn').forEach((b) => b.addEventListener('click', () => playLiveChannel(full[Number(b.dataset.idx)])));
     chListEl.querySelectorAll('.ch-del-btn').forEach((b) => b.addEventListener('click', () => {
       const local = readLocalChannels();
       local.splice(Number(b.dataset.lidx), 1);
       saveLocalChannels(local);
+      populateChannelGroups();
       renderChannels();
     }));
   }
+  document.getElementById('chSearchInput')?.addEventListener('input', () => { chLimit = 60; renderChannels(); });
+  document.getElementById('chGroupSelect')?.addEventListener('change', () => { chLimit = 60; renderChannels(); });
+  document.getElementById('chMoreBtn')?.addEventListener('click', () => { chLimit += 60; renderChannels(); });
 
   async function loadMatches() {
     chPanel.classList.add('hidden');
@@ -6501,6 +6541,7 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
   chTabBtn?.addEventListener('click', () => {
     chPanel.classList.remove('hidden');
     listEl.classList.add('hidden');
+    populateChannelGroups();
     renderChannels();
   });
   document.getElementById('addChannelForm')?.addEventListener('submit', (e) => {

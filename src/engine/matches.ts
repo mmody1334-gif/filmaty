@@ -1,6 +1,7 @@
 import type { Env } from "../env.ts";
 import { edgeGet, edgePut } from "./edge-cache.ts";
 import { getAdminSettings } from "./admin.ts";
+import { signToken } from "./token.ts";
 
 export interface MatchTeam {
   name: string;
@@ -134,62 +135,75 @@ export async function getMatches(env: Env, dateStr: string): Promise<{ ok: boole
   }
 }
 
-export async function getXtreamLiveChannels(env: Env): Promise<LiveChannel[]> {
+export async function getXtreamLiveChannels(env: Env, proxyBase?: string): Promise<LiveChannel[]> {
   const adminCfg = await getAdminSettings(env);
   const host = (adminCfg.xtreamHost || env.XTREAM_HOST || "").trim().replace(/\/+$/, "");
   const user = (adminCfg.xtreamUser || env.XTREAM_USER || "").trim();
   const pass = (adminCfg.xtreamPass || env.XTREAM_PASS || "").trim();
   if (!host || !user || !pass || !/^https?:\/\//i.test(host)) return [];
 
-  const cacheKey = "xtream:live:v1";
+  const cacheKey = "xtream:live:v2";
+  let rawList: LiveChannel[] | null = null;
   try {
     const cached = await edgeGet(cacheKey, env.CACHE);
     if (cached) {
       const parsed = JSON.parse(cached) as LiveChannel[];
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) rawList = parsed;
     }
   } catch {}
 
-  try {
-    const base = `${host}/player_api.php?username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
-    const [streamsRes, catsRes] = await Promise.all([
-      fetch(`${base}&action=get_live_streams`, { signal: AbortSignal.timeout(10000) }),
-      fetch(`${base}&action=get_live_categories`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
-    ]);
-    if (!streamsRes.ok) return [];
-    const streams = (await streamsRes.json().catch(() => null)) as any[];
-    if (!Array.isArray(streams)) return [];
+  if (!rawList) {
+    try {
+      const base = `${host}/player_api.php?username=${encodeURIComponent(user)}&password=${encodeURIComponent(pass)}`;
+      const [streamsRes, catsRes] = await Promise.all([
+        fetch(`${base}&action=get_live_streams`, { signal: AbortSignal.timeout(10000) }),
+        fetch(`${base}&action=get_live_categories`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+      ]);
+      if (!streamsRes.ok) return [];
+      const streams = (await streamsRes.json().catch(() => null)) as any[];
+      if (!Array.isArray(streams)) return [];
 
-    const catMap = new Map<string, string>();
-    if (catsRes && catsRes.ok) {
-      const cats = (await catsRes.json().catch(() => null)) as any[];
-      if (Array.isArray(cats)) {
-        for (const c of cats) {
-          if (c?.category_id && c?.category_name) {
-            catMap.set(String(c.category_id), String(c.category_name).slice(0, 40));
+      const catMap = new Map<string, string>();
+      if (catsRes && catsRes.ok) {
+        const cats = (await catsRes.json().catch(() => null)) as any[];
+        if (Array.isArray(cats)) {
+          for (const c of cats) {
+            if (c?.category_id && c?.category_name) {
+              catMap.set(String(c.category_id), String(c.category_name).slice(0, 40));
+            }
           }
         }
       }
-    }
 
-    const out: LiveChannel[] = [];
-    for (const s of streams) {
-      const sid = s?.stream_id;
-      if (!sid) continue;
-      out.push({
-        id: `xt-${sid}`,
-        name: String(s.name || `قناة ${sid}`).slice(0, 80),
-        group: catMap.get(String(s.category_id || "")) || undefined,
-        url: `${host}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${sid}.m3u8`,
-        kind: "hls",
-        logo: typeof s.stream_icon === "string" && /^https?:\/\//i.test(s.stream_icon) ? s.stream_icon : undefined,
-      });
+      rawList = [];
+      for (const s of streams) {
+        const sid = s?.stream_id;
+        if (!sid) continue;
+        rawList.push({
+          id: `xt-${sid}`,
+          name: String(s.name || `قناة ${sid}`).slice(0, 80),
+          group: catMap.get(String(s.category_id || "")) || undefined,
+          url: `${host}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${sid}.m3u8`,
+          kind: "hls",
+          logo: typeof s.stream_icon === "string" && /^https?:\/\//i.test(s.stream_icon) ? s.stream_icon : undefined,
+        });
+      }
+      await edgePut(cacheKey, JSON.stringify(rawList), 900, env.CACHE).catch(() => {});
+    } catch {
+      return [];
     }
-    await edgePut(cacheKey, JSON.stringify(out), 900, env.CACHE).catch(() => {});
-    return out;
-  } catch {
-    return [];
   }
+
+  if (proxyBase && env.SIGNING_SECRET && host.startsWith("http://")) {
+    const exp = Math.floor(Date.now() / 1000) + 14400;
+    return Promise.all(
+      rawList.map(async (ch) => {
+        const tok = await signToken({ u: ch.url, n: ch.name, k: "hls", e: exp }, env.SIGNING_SECRET);
+        return { ...ch, url: `${proxyBase}/stream?t=${encodeURIComponent(tok)}` };
+      }),
+    );
+  }
+  return rawList;
 }
 
 export function getConfiguredLiveChannels(env: Env): LiveChannel[] {

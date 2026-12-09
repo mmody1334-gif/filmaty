@@ -192,9 +192,10 @@ export default {
     }
 
     if (url.pathname === "/api/live-channels" && request.method === "GET") {
+      const publicBase = env.PUBLIC_BASE || url.origin;
       const [configured, xtream] = await Promise.all([
         Promise.resolve(getConfiguredLiveChannels(env)),
-        getXtreamLiveChannels(env),
+        getXtreamLiveChannels(env, publicBase),
       ]);
       return jsonResponse({ ok: true, channels: [...configured, ...xtream] }, 200);
     }
