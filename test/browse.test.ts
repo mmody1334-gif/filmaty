@@ -264,3 +264,64 @@ test("identical browse calls are served from cache (one TMDB fetch)", async () =
     restore();
   }
 });
+
+test("GET /api/browse retains English discovery when Arabic is down, then restores Arabic", async () => {
+  const original = globalThis.fetch;
+  const { env, map } = mockEnv();
+  let arabicHealthy = false;
+  globalThis.fetch = async (input) => {
+    const ar = new URL(String(input)).searchParams.get("language") === "ar";
+    if (ar && !arabicHealthy) return jsonResponse({ message: "fixture unavailable" }, 503);
+    return jsonResponse({
+      results: [{ id: 91, title: ar ? "الميناء الزجاجي" : "Glass Harbor" }], total_pages: 3,
+    });
+  };
+  try {
+    const request = () => worker.fetch(new Request(`${BASE}/api/browse?type=movie`), env, {} as any);
+    const response = await request();
+    assert.equal(response.status, 200);
+    const first = (await response.json()) as any;
+    assert.equal(first.results[0].id, 91);
+    assert.equal(first.results[0].title_en, "Glass Harbor");
+    assert.equal(first.total_pages, 3);
+    assert.ok(![...map.keys()].some(k => k.startsWith("browse")));
+    arabicHealthy = true;
+    const fresh = (await (await request()).json()) as any;
+    assert.equal(fresh.results.length, 1);
+    assert.equal(fresh.results[0].title, "الميناء الزجاجي");
+    assert.equal(fresh.results[0].title_en, "Glass Harbor");
+  } finally { globalThis.fetch = original; }
+});
+
+test("legacy cached empty and new dual-language outage cannot mask upstream recovery", async () => {
+  const original = globalThis.fetch;
+  const { env, map } = mockEnv();
+  const p = { type: "tv", sort: "popular", page: 1 } as const;
+  let healthy = false;
+  map.set("browse4:tv:all:popular:1", JSON.stringify({ results: [], total_pages: 0 }));
+  globalThis.fetch = async () => healthy
+    ? jsonResponse({ results: [{ id: 92, name: "Harbor Patrol" }], total_pages: 2 })
+    : jsonResponse({ message: "fixture outage" }, 503);
+  try {
+    const down = await browseTitles(env, p);
+    assert.equal(down.unavailable, true);
+    assert.deepEqual(down.results, []);
+    const response = await worker.fetch(new Request(`${BASE}/api/browse?type=tv`), env, {} as any);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {ok:false, error:"upstream_unavailable"});
+    healthy = true;
+    const recovered = await browseTitles(env, p);
+    assert.deepEqual(recovered.results.map(r => r.id), [92]);
+    assert.equal(recovered.unavailable, undefined);
+  } finally { globalThis.fetch = original; }
+});
+
+test("two valid empty discovery pages are not reported as an outage", async () => {
+  const original = globalThis.fetch;
+  const { env } = mockEnv();
+  globalThis.fetch = async () => jsonResponse({ results: [], total_pages: 0 });
+  try {
+    const outcome = await browseTitles(env, {type: "tv", sort: "popular", page: 1});
+    assert.deepEqual(outcome, { results: [], total_pages: 0 });
+  } finally { globalThis.fetch = original; }
+});

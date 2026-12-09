@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.ts";
-import { resolveServersByTmdb, embedwaveUrl, buildEmbedServers } from "../src/engine/resolve.ts";
+import { resolveServersByTmdb } from "../src/engine/resolve.ts";
 import { AkwamProvider } from "../src/providers/akwam.ts";
 import { verifyToken } from "../src/engine/token.ts";
 
@@ -73,7 +73,15 @@ function installQualityMock(opts: { dead1080?: boolean; allDead?: boolean } = {}
     if (url.includes("api.themoviedb.org")) {
       return jsonResponse({ results: [] });
     }
-    if (url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
+    // Resolution must follow a real, matched provider entry. A generated
+    // title-only embed is not evidence of inventory or identity.
+    if (url.includes("akwam.ss/search")) {
+      return new Response('<div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/777/interstellar">Interstellar (2014)</a></h3></div>');
+    }
+    if (url.includes("akwam.ss/movie/777")) {
+      return new Response('<h1 class="entry-title">Interstellar</h1><a href="https://akwam.ss/watch/555/777/interstellar">1080p</a>');
+    }
+    if (url.includes("akwam.ss/watch/555") || url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
       return new Response(vidsrcHtml, { status: 200, headers: { "Content-Type": "text/html" } });
     }
     if (url.includes("dead.downet.net")) {
@@ -168,56 +176,20 @@ test("GET /api/resolve returns servers (native multi-quality + embedwave) and be
     assert.ok(payload);
     assert.ok(payload!.u.includes("1080p"));
 
-    assert.equal(body.servers.length, 3);
+    assert.equal(body.servers.length, 1);
     assert.equal(body.servers[0].qualities.length, 3);
     for (const q of body.servers[0].qualities) {
       assert.ok(q.stream.startsWith(`${BASE}/stream?t=`));
       assert.ok(q.download.startsWith(`${BASE}/stream?t=`));
       assert.ok(q.download.endsWith("&dl=1"));
     }
-    // The ad-free sandboxed embed (vidzee) follows the native server.
-    assert.equal(body.servers[1].name, "vidzee");
-    assert.equal(body.servers[1].qualities.length, 1);
-    assert.equal(body.servers[1].qualities[0].stream, "https://player.vidzee.wtf/embed/movie/157336");
-    assert.equal(body.servers[1].qualities[0].download, undefined);
-    for (const emb of body.servers.slice(1)) {
-      assert.equal(emb.embed, true);
-      assert.equal(emb.qualities.length, 1);
-      assert.equal(emb.qualities[0].download, undefined);
-    }
+    assert.ok(body.servers.every((s: any) => !s.embed));
   } finally {
     restore();
   }
 });
 
-test("embed fallback list excludes providers that refuse the sandbox", () => {
-  // Verified live 2026-11-28: every one of these refuses the site's sandboxed
-  // iframe (or framing altogether), so none may be an ad-free fallback.
-  const refusedHosts = [
-    "nontongo.win", "vidfast.pro", "vidfast.vc", "multiembed.mov", "embedwave.cc",
-    "2embed.cc", "2embed.skin", "vidsrc.to", "vidsrc.me", "vidrock.net", "vidlink.pro",
-  ];
-  for (const type of ["movie", "tv"] as const) {
-    const servers = buildEmbedServers(type, 157336, 1, 1);
-    assert.deepEqual(
-      servers.map((s) => s.name),
-      ["vidzee", "vidsrc-pk"],
-    );
-    for (const server of servers) {
-      const host = new URL(server.qualities[0].stream).host;
-      for (const refused of refusedHosts) {
-        assert.ok(!host.endsWith(refused), `${host} must not be ${refused}`);
-      }
-    }
-  }
-});
-
-test("embedwaveUrl builds the TMDB-id embed URLs for movies and episodes", () => {
-  assert.equal(embedwaveUrl("movie", 157336), "https://embedwave.cc/embed/movie/157336");
-  assert.equal(embedwaveUrl("tv", 48866, 7, 1), "https://embedwave.cc/embed/tv/48866/7/1");
-});
-
-test("no validated native stream: ok:false returns embedwave and backup embed servers", async () => {
+test("no validated native stream: upstream error signals retry and never invents embeds", async () => {
   const restore = installQualityMock({ allDead: true });
   const { env } = mockEnv();
   try {
@@ -226,16 +198,11 @@ test("no validated native stream: ok:false returns embedwave and backup embed se
       env,
       {} as any,
     );
-    assert.equal(res.status, 404);
+    assert.equal(res.status, 503);
     const body = (await res.json()) as any;
     assert.equal(body.ok, false);
-    assert.equal(body.servers.length, 2);
-    assert.equal(body.servers[0].name, "vidzee");
-    assert.equal(body.servers[0].qualities[0].stream, "https://player.vidzee.wtf/embed/movie/157336");
-    assert.deepEqual(
-      body.servers.map((s: any) => s.name),
-      ["vidzee", "vidsrc-pk"],
-    );
+    assert.equal(body.error, "upstream_unavailable");
+    assert.deepEqual(body.servers, []);
   } finally {
     restore();
   }

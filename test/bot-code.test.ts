@@ -82,7 +82,15 @@ function installMock(sent: any[], videos: any[], deleted: any[]) {
     if (url.includes("api.themoviedb.org")) {
       return jsonResponse({ results: [] });
     }
-    if (url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
+    // Resolution must follow a real, matched provider entry. A generated
+    // title-only embed is not evidence of inventory or identity.
+    if (url.includes("akwam.ss/search")) {
+      return new Response('<div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/777/interstellar">Interstellar (2014)</a></h3></div>');
+    }
+    if (url.includes("akwam.ss/movie/777")) {
+      return new Response('<h1 class="entry-title">Interstellar</h1><a href="https://akwam.ss/watch/555/777/interstellar">1080p</a>');
+    }
+    if (url.includes("akwam.ss/watch/555") || url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
       return new Response(vidsrcHtml, { status: 200, headers: { "Content-Type": "text/html" } });
     }
     if (url.includes("downet.net")) {

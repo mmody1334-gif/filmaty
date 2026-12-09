@@ -8,6 +8,7 @@ const TMDB_PROXY_TTL = 1800;
 const ALLOWED_DETAIL_PATH = /^\/(movie|tv)\/\d+$/;
 const ALLOWED_TMDB_PATHS: RegExp[] = [
   ALLOWED_DETAIL_PATH,
+  /^\/movie\/now_playing$/,
   /^\/(movie|tv)\/\d+\/(videos|credits|images|similar|release_dates|content_ratings|external_ids)$/,
   /^\/tv\/\d+\/season\/\d+$/,
   /^\/collection\/\d+$/,
@@ -63,7 +64,7 @@ export async function handleApiTmdbProxy(
 
   const append = (url.searchParams.get("append") || "").trim();
   if (append) {
-    if (append !== "translations" || !ALLOWED_DETAIL_PATH.test(path)) {
+    if (!["translations", "credits,similar"].includes(append) || !ALLOWED_DETAIL_PATH.test(path)) {
       return jsonErr("invalid_append", 400);
     }
   }

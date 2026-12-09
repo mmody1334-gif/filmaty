@@ -177,7 +177,7 @@ test("index.html includes year filter, type toggle, Arab platforms, back hook, a
     'data-collection="disney"',
     "__filmatyHandleBack",
     "btnNextBackupServer",
-    "buildClientEmbedFallbacks",
+    "resolvedDirectServers",
     "fetchTmdbJson",
     "serviceWorker.register('./sw.js')",
   ]) {
@@ -185,7 +185,7 @@ test("index.html includes year filter, type toggle, Arab platforms, back hook, a
   }
 });
 
-test("Tv/index.html includes enTitleOf, tvGridFilterBar, Arab platforms, and backup embeds without forbidden strings", () => {
+test("Tv/index.html includes enTitleOf, tvGridFilterBar, Arab platforms, and validated server selection without external-player fallbacks", () => {
   const tv = readFileSync("Tv/index.html", "utf8");
   for (const s of [
     "enTitleOf",
@@ -196,9 +196,9 @@ test("Tv/index.html includes enTitleOf, tvGridFilterBar, Arab platforms, and bac
     'data-tab="yango"',
     'data-tab="osn"',
     'data-tab="disney"',
-    "SAFE_TV_EMBEDS",
+    "readResolveEnvelope",
     "fetchTvTmdbJson",
-    "buildTvEmbedFallbacks",
+    "resolvedDirectServers",
   ]) {
     assert.ok(tv.includes(s), `Missing ${s} in Tv/index.html`);
   }

@@ -33,39 +33,57 @@ export function isTimeBoundDirectUrl(url?: string): boolean {
 const RESOLVER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-// A resolved direct URL is only usable if the host actually serves video:
-// a cheap Range probe (first byte only) must answer 200/206 and must not
-// be an error page (HTML/JSON/plain-text). A dead CDN host answers 526 or
-// throws — both mean "not usable", never a playable link.
-export async function validateDirectUrl(url: string): Promise<boolean> {
-  let res: Response;
+/** Per-request only: never persist a network failure as "no sources". */
+export interface ResolveAttempt { transient: boolean }
+const retryableStatus = (status: number) => status !== 404 && status !== 410;
+
+function mediaSignature(b: Uint8Array): boolean {
+  // ISO-BMFF (MP4), EBML (MKV/WebM), or RIFF AVI header.
+  const at = (i: number, s: string) => s.split("").every((c, j) => b[i+j] === c.charCodeAt(0));
+  return at(4, "ftyp") || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3)
+    || (at(0, "RIFF") && at(8, "AVI "));
+}
+
+// Reject success-status ad/error/image pages. For ambiguous downloads inspect
+// a bounded prefix; never buffer an entire video if the server ignores Range.
+export async function validateDirectUrl(url: string, attempt?: ResolveAttempt): Promise<boolean> {
+  const cancel = new AbortController(), timer = setTimeout(() => cancel.abort(), 4500);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    res = await fetch(url, {
-      method: "GET",
-      headers: { Range: "bytes=0-0", "User-Agent": RESOLVER_UA },
-      redirect: "follow",
-      signal: AbortSignal.timeout(4500),
-    });
-  } catch {
-    return false;
-  }
-  try {
-    if (res.status !== 200 && res.status !== 206) return false;
-    const ct = (res.headers.get("content-type") || "").toLowerCase();
-    if (
-      ct.includes("text/html") ||
-      ct.includes("application/json") ||
-      ct.includes("text/plain")
-    ) {
+    const res = await fetch(url, { method: "GET", headers: {Range:"bytes=0-31", "User-Agent":RESOLVER_UA}, redirect:"follow", signal:cancel.signal });
+    reader = res.body?.getReader();
+    if (res.status !== 200 && res.status !== 206) {
+      if (attempt && retryableStatus(res.status)) attempt.transient = true;
       return false;
     }
-    return true;
-  } finally {
-    try {
-      await res.body?.cancel();
-    } catch {
-      /* ignore */
+    if (!reader || res.headers.get("content-length") === "0") return false;
+    const mime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const video = mime.startsWith("video/");
+    if (!video && mime !== "" && mime !== "application/octet-stream" && mime !== "application/mp4") return false;
+    const prefix = new Uint8Array(32);
+    let read = 0;
+    while (read < prefix.length) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const n = Math.min(value.length, prefix.length - read);
+      prefix.set(value.subarray(0,n),read); read += n;
+      if (read >= 12) break;
     }
+    const bytes = prefix.subarray(0, read);
+    if (mediaSignature(bytes)) return true;
+    // Some CDNs mark their HTML error page or placeholder image as video.
+    if (/^\s*(?:<|\{|\[)/.test(new TextDecoder().decode(bytes)) ||
+        (bytes[0] === 0x89 && bytes[1] === 0x50) || (bytes[0] === 0xff && bytes[1] === 0xd8) ||
+        String.fromCharCode(...bytes.subarray(0, 4)).startsWith("GIF8") ||
+        String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP") return false;
+    return video && bytes.length > 0;
+  } catch {
+    if (attempt) attempt.transient = true;
+    return false;
+  } finally {
+    clearTimeout(timer);
+    cancel.abort();
+    if (reader) void reader.cancel().catch(() => {});
   }
 }
 
@@ -75,7 +93,7 @@ export async function validateDirectUrl(url: string): Promise<boolean> {
 // Provider search results are loose: Akwam returns "Dexter: Resurrection"
 // for a "Dexter" query, and taking results[0] then resolved the WRONG show
 // (dexter.resurrection.s02e01.mp4 for a Dexter S1E1 request). Normalise both
-// sides (lowercase, strip parenthesised bits, years and punctuation) and
+// sides (lowercase, remove release/episode metadata and punctuation) and
 // only accept an exact match — or the requested title followed by nothing
 // but season/episode metadata ("Dexter Season 2"). A subtitle after the
 // title ("Resurrection", "New Blood") is a different show and is rejected.
@@ -89,14 +107,15 @@ export async function validateDirectUrl(url: string): Promise<boolean> {
 const SEASON_WORD =
   "(?:الموسم|موسم|جزء|season|series|part)\\s+(?:\\d{1,2}|الحادي عشر|الثاني عشر|الاولي|الثانيه|الثالثه|الرابعه|الخامسه|السادسه|السابعه|الثامنه|التاسعه|العاشره|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)";
 
-export function normalizeTitleForMatch(raw: string): string {
-  return normalizeArabic(raw)
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
+export function normalizeTitleForMatch(raw: string, kind: MediaKind = "series"): string {
+  // Only remove release/episode metadata, never discard a parenthesized
+  // subtitle or movie installment ("Part 1" versus "Part 2").
+  const text = normalizeArabic(raw);
+  return (kind === "series" ? text.replace(new RegExp(SEASON_WORD, "g"), " ").replace(/(?:الحلقه|حلقه|episode)\s+\d+/g," ") : text)
+    .replace(/[()[\]]/g, " ")
     .replace(/&/g, " and ")
     .replace(/\b(19|20)\d{2}\b/g, " ")
     .replace(/\bs\d{1,2}\s*e\d{1,3}\b/gi, " ")
-    .replace(new RegExp(SEASON_WORD, "g"), " ")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -106,15 +125,15 @@ export function normalizeTitleForMatch(raw: string): string {
 const SEASON_ONLY_SUFFIX =
   /^(season|series|part|الموسم|موسم|جزء)\s*\d+$/i;
 
-export function titlesMatch(candidateTitle: string, requestedTitle: string): boolean {
-  const cand = normalizeTitleForMatch(candidateTitle);
-  const req = normalizeTitleForMatch(requestedTitle);
+export function titlesMatch(candidateTitle: string, requestedTitle: string, kind: MediaKind = "series"): boolean {
+  const cand = normalizeTitleForMatch(candidateTitle, kind);
+  const req = normalizeTitleForMatch(requestedTitle, kind);
   if (!cand || !req) return false;
   if (cand === req) return true;
   if (cand.startsWith(req + " ")) {
     const rest = cand.slice(req.length).trim();
     // Only season/episode metadata may follow the title.
-    return SEASON_ONLY_SUFFIX.test(rest);
+    return kind === "series" && SEASON_ONLY_SUFFIX.test(rest);
   }
   return false;
 }
@@ -142,10 +161,10 @@ export async function resolveBestDirectStream(
 }
 
 // Validate every stream in a list in parallel, keeping usable ones in order.
-async function validateStreams(streams: ResolvedStream[]): Promise<ResolvedStream[]> {
+async function validateStreams(streams: ResolvedStream[], attempt?: ResolveAttempt): Promise<ResolvedStream[]> {
   const checks = await Promise.all(
     streams.map(async (s) =>
-      s && isDirectMediaUrl(s.directVideoUrl) && (await validateDirectUrl(s.directVideoUrl))
+      s && isDirectMediaUrl(s.directVideoUrl) && (await validateDirectUrl(s.directVideoUrl, attempt))
         ? s
         : null,
     ),
@@ -156,15 +175,16 @@ async function validateStreams(streams: ResolvedStream[]): Promise<ResolvedStrea
 // All validated direct streams for one watch URL: every quality the
 // provider offers (Akwam watch pages list 480p/720p/1080p), best first;
 // a single stream otherwise. Empty when nothing is usable.
-async function tryAllFromWatch(provider: Provider, targetUrl: string): Promise<ResolvedStream[]> {
+async function tryAllFromWatch(provider: Provider, targetUrl: string, attempt?: ResolveAttempt): Promise<ResolvedStream[]> {
   try {
     const streams = provider.resolveStreams
       ? await provider.resolveStreams(targetUrl)
       : provider.resolveStream
         ? [await provider.resolveStream(targetUrl)]
         : [];
-    return await validateStreams(streams);
+    return await validateStreams(streams, attempt);
   } catch {
+    if (attempt) attempt.transient = true;
     return [];
   }
 }
@@ -182,7 +202,9 @@ export async function resolveAllDirectStreams(
   allowAkwamFallback = true,
 ): Promise<ResolvedStream[]> {
   // 1. Try provider's own resolver (only validated direct URLs count).
-  const first = await tryAllFromWatch(provider, targetUrl);
+  const usable = (streams: ResolvedStream[]) => streams.filter(s =>
+    !fileConflicts(s.directVideoUrl, kind, [title], undefined, seasonNum, episodeNum));
+  const first = usable(await tryAllFromWatch(provider, targetUrl));
   if (first.length > 0) return first;
 
   // 2. Direct lookup on Akwam to obtain real direct .mp4 CDN URLs.
@@ -192,15 +214,16 @@ export async function resolveAllDirectStreams(
   if (allowAkwamFallback) {
     try {
       const akwam = new AkwamProvider();
-      const cleanQ = title.replace(/\([^)]*\)/g, "").trim();
+      const cleanQ = title.trim();
       const results = await akwam.search(cleanQ, kind);
-      const matched = results.filter((c) => titlesMatch(c.title, cleanQ));
+      const matched = results.filter((c) => c.kind === kind && titlesMatch(c.title, cleanQ, kind));
       for (const cand of matched) {
         const details = await akwam.getDetails(cand);
+        if (details.kind !== kind || !titlesMatch(identityTitle(details.title), cleanQ, kind)) continue;
         try {
           if (kind === "movie" && details.sources.length > 0) {
-            for (const src of details.sources) {
-              const found = await tryAllFromWatch(akwam, src.url);
+            for (const src of details.sources.slice(0,4)) {
+              const found = usable(await tryAllFromWatch(akwam, src.url));
               if (found.length > 0) return found;
             }
           }
@@ -210,8 +233,8 @@ export async function resolveAllDirectStreams(
             const ep = s.episodes.find((e) => e.episode === (episodeNum || 1));
             if (!ep) continue;
             const epSources = await akwam.getEpisodeSources(ep);
-            for (const src of epSources) {
-              const found = await tryAllFromWatch(akwam, src.url);
+            for (const src of epSources.slice(0,4)) {
+              const found = usable(await tryAllFromWatch(akwam, src.url));
               if (found.length > 0) return found;
             }
           }
@@ -225,15 +248,7 @@ export async function resolveAllDirectStreams(
     }
   }
 
-  // 3. Final fallback: scrape a direct mp4 out of an embed page via Akwam
-  // (or retry when Akwam fallback is enabled); native providers already
-  // tried all watch/download URLs in Step 1 so skip duplicate probes when disabled.
-  if (!allowAkwamFallback) {
-    return [];
-  }
-  const retryProvider =
-    provider.resolveStreams || provider.resolveStream ? provider : new AkwamProvider();
-  return await tryAllFromWatch(retryProvider, targetUrl);
+  return []; // Do not scrape an unrelated, unverified iframe as a final fallback.
 }
 
 // -----------------------------------------------------------------------------
@@ -256,18 +271,25 @@ export async function fetchTmdbDetails(
   tmdbId: number,
   language: string,
   appendToResponse?: string,
+  attempt?: ResolveAttempt,
 ): Promise<any | null> {
   const key = env.TMDB_KEY;
-  if (!key) return null;
+  if (!key) { if (attempt) attempt.transient = true; return null; }
   const path = type === "tv" ? "tv" : "movie";
   try {
     const res = await fetch(
       `${TMDB_BASE}/${path}/${tmdbId}?api_key=${key}&language=${language}${appendToResponse ? `&append_to_response=${appendToResponse}` : ""}`,
       { signal: AbortSignal.timeout(10000) },
     );
-    if (!res.ok) return null;
-    return (await res.json()) as any;
+    if (!res.ok) { if (attempt && retryableStatus(res.status)) attempt.transient = true; return null; }
+    const data = await res.json() as any;
+    if (!data || (data.id != null && Number(data.id) !== tmdbId) || !tmdbTitleOf(data, type)) {
+      if (attempt) attempt.transient = true;
+      return null;
+    }
+    return data;
   } catch {
+    if (attempt) attempt.transient = true;
     return null;
   }
 }
@@ -310,61 +332,13 @@ export interface ResolvedDirect {
   quality?: string;
 }
 
-const CACHE_SUCCESS_TTL = 6 * 3600; // 6 hours
-const CACHE_FAILURE_TTL = 30 * 60; // 30 minutes
-
+// The web, bot and downloads must use the same identity checks and cache.
 export async function resolveByTmdb(
-  env: Env,
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
+  env: Env, type: "movie" | "tv", tmdbId: number, season?: number, episode?: number,
 ): Promise<ResolvedDirect | null> {
-  // Bumped to dl2: after the stale-cache fix — the dl: entries cached
-  // before it can hold a time-bound direct link (Laroza 2h, downet
-  // ~24h) for 6h and must not be reused.
-  const cacheKey = `dl3:${type}:${tmdbId}:${season || 0}:${episode || 0}`;
-
-  try {
-    const cached = await edgeGet(cacheKey, env.CACHE);
-    if (cached) {
-      const parsed = JSON.parse(cached) as { ok: boolean } & ResolvedDirect;
-      if (parsed && parsed.ok) {
-        return {
-          directVideoUrl: parsed.directVideoUrl,
-          title: parsed.title,
-          quality: parsed.quality,
-        };
-      }
-      if (parsed && parsed.ok === false) return null;
-    }
-  } catch {
-    /* cache read failure: fall through to live resolve */
-  }
-
-  const result = await resolveByTmdbUncached(env, type, tmdbId, season, episode);
-
-  try {
-    if (result) {
-      await edgePut(
-        cacheKey,
-        JSON.stringify({ ok: true, ...result }),
-        // Same rule as resolveCacheTtl: time-bound provider links
-        // cache for 1h only, so a dead link is never served from a
-        // 6h-old entry.
-        isTimeBoundDirectUrl(result.directVideoUrl)
-          ? SIGNED_LINK_CACHE_TTL
-          : CACHE_SUCCESS_TTL,
-        env.CACHE,
-      );
-    } else {
-      await edgePut(cacheKey, JSON.stringify({ ok: false }), CACHE_FAILURE_TTL, env.CACHE);
-    }
-  } catch {
-    /* cache write failure: ignore */
-  }
-
-  return result;
+  const result = await resolveServersByTmdb(env, type, tmdbId, season, episode);
+  const best = result?.servers[0]?.qualities[0];
+  return result && best ? { title: result.title, directVideoUrl: best.directVideoUrl, quality: best.quality } : null;
 }
 
 // Shared preamble for both resolve paths (single best stream for the
@@ -387,12 +361,13 @@ export async function resolveByTmdb(
  * the release year, series confirm the full title on the provider page —
  * "Dexter" for a "Dexter: Resurrection" request must stay rejected.
  */
-export function prefixTitleDigitsOk(candidateTitle: string, knownTitle: string): boolean {
-  const cand = normalizeTitleForMatch(candidateTitle);
-  const req = normalizeTitleForMatch(knownTitle);
+export function prefixTitleDigitsOk(candidateTitle: string, knownTitle: string, kind: MediaKind = "movie"): boolean {
+  const cand = normalizeTitleForMatch(candidateTitle,kind);
+  const req = normalizeTitleForMatch(knownTitle,kind);
   if (!cand || !req || !req.startsWith(cand + " ")) return false;
   const digits = (s: string) => (s.match(/\d+/g) ?? []).join(",");
-  return digits(cand) === digits(req);
+  const part = (s: string) => s.match(/(?:\b(?:part|chapter|episode)\s+|(?:ال)?جزء\s+)\S+/g)?.join(",") ?? "";
+  return digits(cand) === digits(req) && (kind !== "movie" || part(cand) === part(req));
 }
 
 // Series prefix candidates carry no reliable year, so the full known title
@@ -405,7 +380,11 @@ async function providerPageContainsTitle(url: string, knownTitle: string): Promi
     });
     if (!res.ok) return false;
     const html = await res.text();
-    return normalizeTitleForMatch(html.slice(0, 20000)).includes(normalizeTitleForMatch(knownTitle));
+    // Related-title cards and sidebar links are not identity evidence.
+    const heading = (html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i) ?? html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i))?.[1];
+    if (!heading) return false;
+    const label = heading.replace(/<[^>]+>/g, " ").split(/\s+\|\s+/)[0];
+    return matchesKnownTitles(identityTitle(label), [knownTitle], "series");
   } catch {
     return false;
   }
@@ -422,18 +401,18 @@ export function yearConflicts(text: string, year: number | undefined): boolean {
   return !found.some((y) => Math.abs(y - year) <= 1);
 }
 
-export function matchesKnownTitles(candidateTitle: string, knownTitles: string[]): boolean {
-  const cand = normalizeTitleForMatch(candidateTitle);
+export function matchesKnownTitles(candidateTitle: string, knownTitles: string[], kind: MediaKind = "series"): boolean {
+  const cand = normalizeTitleForMatch(candidateTitle, kind);
   if (!cand) return false;
-  const known = [...new Set(knownTitles.map(normalizeTitleForMatch).filter(Boolean))];
+  const known = [...new Set(knownTitles.map(t => normalizeTitleForMatch(t,kind)).filter(Boolean))];
   if (known.includes(cand)) return true;
   for (const k of known) {
     if (!cand.startsWith(k + " ")) continue;
     const rest = cand.slice(k.length).trim();
-    if (SEASON_ONLY_SUFFIX.test(rest)) return true;
+    if (kind === "series" && SEASON_ONLY_SUFFIX.test(rest)) return true;
     if (known.includes(rest)) return true;
     for (const k2 of known) {
-      if (k2 !== k && rest.startsWith(k2 + " ") && SEASON_ONLY_SUFFIX.test(rest.slice(k2.length).trim())) {
+      if (kind === "series" && k2 !== k && rest.startsWith(k2 + " ") && SEASON_ONLY_SUFFIX.test(rest.slice(k2.length).trim())) {
         return true;
       }
     }
@@ -450,41 +429,30 @@ export function matchesKnownTitles(candidateTitle: string, knownTitles: string[]
 // Arabic round. Stopping at the first round with any match would
 // declare the title unresolvable without ever trying the later round.
 // The resolver drives the rounds and stops as soon as one resolves.
-// Lazy candidate rounds: each nextRound() runs ONE query title's
-// provider search and returns its strict-matched candidates (or null
-// when the query titles are exhausted). Rounds are lazy because a
-// matched candidate is not a resolvable one — e.g. for "حب متنكر" the
-// English round matches Akwam's "Love in Disguise" copy (whose file
-// may be dead) while the working Laroza copy only appears in the
-// Arabic round. Stopping at the first round with any match would
-// declare the title unresolvable without ever trying the later round.
-// The resolver drives the rounds and stops as soon as one resolves.
 async function fetchResolveCandidateRounds(
   env: Env,
   type: "movie" | "tv",
   tmdbId: number,
+  attempt: ResolveAttempt,
 ): Promise<{
   enTitle: TmdbTitle;
+  knownTitles: string[];
   kind: MediaKind;
-  unreliableEmbed: boolean;
   nextRound: () => Promise<Candidate[] | null>;
 } | null> {
   const kind: MediaKind = type === "tv" ? "series" : "movie";
   const disabled = parseList(env.PROVIDERS_DISABLED);
 
   // English title first: providers match English titles more reliably.
-  const enData = await fetchTmdbDetails(env, type, tmdbId, "en-US");
+  const enData = await fetchTmdbDetails(env, type, tmdbId, "en-US", undefined, attempt);
   const enTitle = tmdbTitleOf(enData, type);
   if (!enTitle) return null;
-  const unreliableEmbed =
-    type === "movie" && enData !== null && typeof enData === "object" && "imdb_id" in enData && !enData.imdb_id;
-
   // Arabic display title, fetched up front (one extra TMDB call): the
   // strict filter needs all known names before the first search round
   // runs — a candidate titled "حب متنكر Love in Disguise" starts with
   // the Arabic name, so the Arabic name must already be in the known
   // set when the English query round runs, or the filter drops it.
-  const arData = await fetchTmdbDetails(env, type, tmdbId, "ar");
+  const arData = await fetchTmdbDetails(env, type, tmdbId, "ar", undefined, attempt);
   const arTitle = tmdbTitleOf(arData, type);
 
   const knownTitles = [
@@ -510,33 +478,31 @@ async function fetchResolveCandidateRounds(
   let i = 0;
   return {
     enTitle,
+    knownTitles,
     kind,
-    unreliableEmbed,
     nextRound: async (): Promise<Candidate[] | null> => {
       while (i < queries.length) {
         const q = queries[i++];
-        // Direct-file providers only (see searchAllProviders): Akwam +
-        // Laroza + the embed scraper (vidsrc/streamwish pages sometimes
-        // carry a direct mp4) are the only ones that ever yield a
-        // validated direct mp4, and searching all 9 providers per round
-        // exhausts the Worker's subrequest budget before the working
-        // copy is tried.
-        const found = await searchAllProviders(q, kind, disabled, true, ["akwam", "laroza", "embed"], { pages: 2 });
+        // Restrict to actual catalogue entries, not constructed search-by-title embeds.
+        const found = await searchAllProviders(q, kind, disabled, true, ["akwam", "laroza"], { pages: 2, preserveCopies: true, onUnavailable: () => { attempt.transient = true; } });
         const matched: Candidate[] = [];
         for (const c of found) {
+          if (c.kind !== kind) continue;
           if (kind === "movie" && yearConflicts(`${c.title} ${c.year ?? ""}`, enTitle.year)) continue;
           if (kind === "series" && seriesYearConflicts(c.year ?? parseYear(c.title), enTitle.year, enTitle.lastYear)) continue;
-          if (matchesKnownTitles(c.title, knownTitles)) {
+          if (matchesKnownTitles(c.title, knownTitles, kind)) {
             matched.push(c);
             continue;
           }
           // Provider dropped the TMDB subtitle ("ولاد رزق 3 2024" for
           // "ولاد رزق 3: القاضية"): accept the short name only with proof.
-          const full = knownTitles.find((k) => prefixTitleDigitsOk(c.title, k));
+          const full = knownTitles.find((k) => prefixTitleDigitsOk(c.title, k, kind));
           if (!full) continue;
           if (kind === "movie") {
             const candYear = c.year ?? parseYear(c.title);
-            if (candYear && enTitle.year && candYear === enTitle.year) matched.push(c);
+            const short = normalizeTitleForMatch(c.title, "movie");
+            // Same year alone cannot distinguish two unrelated prefix titles.
+            if (/\d|\b(?:part|chapter|episode)\s|(?:ال)?جزء\s/u.test(short) && candYear && candYear === enTitle.year) matched.push(c);
           } else if (await providerPageContainsTitle(c.url, full)) {
             matched.push(c);
           }
@@ -566,86 +532,6 @@ export interface ResolvedServer {
 export interface ResolvedMulti {
   title: string;
   servers: ResolvedServer[];
-  unreliableEmbed?: boolean;
-}
-
-export async function isUnreliableTmdbEmbed(
-  env: Env,
-  type: "movie" | "tv",
-  tmdbId: number,
-): Promise<boolean> {
-  if (type !== "movie") return false;
-  const enData = await fetchTmdbDetails(env, type, tmdbId, "en-US");
-  return enData !== null && typeof enData === "object" && "imdb_id" in enData && !enData.imdb_id;
-}
-
-// The EmbedWave embed fallback. Unlike vidsrc, EmbedWave plays
-// inside a sandboxed iframe (verified live: Interstellar played with
-// no ads/popups), so its popups/redirects stay blocked (no
-// allow-popups / allow-top-navigation).
-export function embedwaveUrl(
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
-): string {
-  if (type === "tv") {
-    return `https://embedwave.cc/embed/tv/${tmdbId}/${season || 1}/${episode || 1}`;
-  }
-  return `https://embedwave.cc/embed/movie/${tmdbId}`;
-}
-
-export interface BackupEmbedServer {
-  name: string;
-  embed: true;
-  qualities: Array<{ quality: string; stream: string }>;
-}
-
-// VidZee: plays inside the site's sandboxed
-// iframe (verified live 2026-11-28 in Chrome with the exact sandbox flags:
-// Fight Club, Alexander 2004, Kingdom of Heaven, Breaking Bad, Bad Girls).
-export function vidzeeUrl(
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
-): string {
-  if (type === "tv") {
-    return `https://player.vidzee.wtf/embed/tv/${tmdbId}/${season || 1}/${episode || 1}`;
-  }
-  return `https://player.vidzee.wtf/embed/movie/${tmdbId}`;
-}
-
-/**
- * Sandbox-compatible (ad-free) embed servers: vidzee, vidsrc.pk. vidsrc.pm (adware redirect) and moviesapi.to (no DNS) were removed 2026-12-09.
- * Verified live 2026-11-28: embedwave (its web.nxsha.app inner player now
- * refuses to load in a sandbox), 2embed ("Sandbox not allowed"), vidsrc.to /
- * vidsrc.me ("can't be embedded in a sandboxed frame"), vidrock and
- * nontongo/multiembed all refuse the sandbox, so they are offered only as the
- * unsandboxed "Server N (ads)" list built by the frontend. vidfast refuses to
- * be framed at all and is gone.
- */
-export function buildEmbedServers(
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
-): BackupEmbedServer[] {
-  const s = season || 1;
-  const e = episode || 1;
-  const tv = type === "tv";
-  // All four verified live 2026-11-28 inside the sandbox (movies + episodes).
-  // moviesapi is last: it matches by title, so a remake can pick the wrong
-  // year (Spartacus 2004 played the 1960 film).
-  const defs: Array<[string, string]> = [
-    ["vidzee", vidzeeUrl(type, tmdbId, s, e)],
-    ["vidsrc-pk", tv ? `https://embed.vidsrc.pk/tv/${tmdbId}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${tmdbId}`],
-  ];
-  return defs.map(([name, stream]) => ({
-    name,
-    embed: true,
-    qualities: [{ quality: "HD", stream }],
-  }));
 }
 
 // Do two quality labels name the same resolution? ("720p HD" vs "720p")
@@ -657,7 +543,7 @@ export function qualityMatches(a: string, b: string): boolean {
 }
 
 const SERVER_CACHE_SUCCESS_TTL = 6 * 3600; // 6 hours
-const SERVER_CACHE_FAILURE_TTL = 30 * 60; // 30 minutes
+const SERVER_CACHE_FAILURE_TTL = 60; // Short confirmed miss only; no outage caching.
 
 // Provider direct links are time-bound, and a resolve cached longer
 // than a link's remaining life keeps serving dead links: the player
@@ -684,27 +570,13 @@ export function resolveCacheTtl(result: ResolvedMulti): number {
 
 // Like resolveByTmdb, but returns every validated quality of the first
 // working source (native server) instead of only the best stream. The
-// embedwave server is added by the /api/resolve handler, not cached here.
-// Null when nothing validates (callers fall back to embedwave).
+// API only exposes validated native sources. Callers must honor an empty list.
 export async function resolveServersByTmdb(
-  env: Env,
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
+  env: Env, type: "movie" | "tv", tmdbId: number, season?: number, episode?: number,
+  attempt: ResolveAttempt = { transient: false },
 ): Promise<ResolvedMulti | null> {
-  // srv11/dl3: dubbed sources are now dropped; old entries may hold dubs.
-  // Bumped to srv10: after the stale-cache fix — the srv9: entries
-  // cached before it can hold an Akwam resolve whose downet link is
-  // near/past its expiry (links carry a fixed expiry timestamp, the
-  // cache kept them 6h) and must not be reused. (srv9 itself was the
-  // signed-link cache fix: srv8 entries could hold a Laroza resolve
-  // whose okprimeone link expired (links live 2h, the cache kept them
-  // 6h). srv8 was the direct-providers fix: srv7 entries could hold a
-  // resolve that ran out of the Worker's subrequest budget mid-loop,
-  // e.g. حب متنكر cached as "no download" because Laroza's details
-  // came back empty and round 3 never ran.)
-  const cacheKey = `srv13:${type}:${tmdbId}:${season || 0}:${episode || 0}`;
+  // Previous entries may contain a wrong work or an outage stored as a miss.
+  const cacheKey = `srv14:${type}:${tmdbId}:${season || 0}:${episode || 0}`;
 
   try {
     const cached = await edgeGet(cacheKey, env.CACHE);
@@ -714,7 +586,6 @@ export async function resolveServersByTmdb(
         return {
           title: parsed.title,
           servers: parsed.servers,
-          ...(parsed.unreliableEmbed ? { unreliableEmbed: true } : {}),
         };
       }
       if (parsed && parsed.ok === false) return null;
@@ -723,7 +594,7 @@ export async function resolveServersByTmdb(
     /* cache read failure: fall through to live resolve */
   }
 
-  const result = await resolveServersByTmdbUncached(env, type, tmdbId, season, episode);
+  const result = await resolveServersByTmdbUncached(env, type, tmdbId, season, episode, attempt);
 
   try {
     if (result) {
@@ -733,7 +604,7 @@ export async function resolveServersByTmdb(
         resolveCacheTtl(result),
         env.CACHE,
       );
-    } else {
+    } else if (!attempt.transient) {
       await edgePut(cacheKey, JSON.stringify({ ok: false }), SERVER_CACHE_FAILURE_TTL, env.CACHE);
     }
   } catch {
@@ -749,12 +620,13 @@ async function resolveServersByTmdbUncached(
   env: Env,
   type: "movie" | "tv",
   tmdbId: number,
-  season?: number,
-  episode?: number,
+  season: number | undefined,
+  episode: number | undefined,
+  attempt: ResolveAttempt,
 ): Promise<ResolvedMulti | null> {
-  const found = await fetchResolveCandidateRounds(env, type, tmdbId);
+  const found = await fetchResolveCandidateRounds(env, type, tmdbId, attempt);
   if (!found) return null;
-  const { enTitle, kind, unreliableEmbed, nextRound } = found;
+  const { enTitle, knownTitles, kind, nextRound } = found;
   // The same copy can surface in two rounds (e.g. Laroza's in both the
   // English and the Arabic round) - try each URL once.
   const tried = new Set<string>();
@@ -789,22 +661,22 @@ async function resolveServersByTmdbUncached(
           const provider = findProvider(candidate.site);
           if (!provider) return null;
           try {
-            const details = await provider.getDetails(candidate);
-            const targetUrl = await pickTargetUrl(provider, details, type, season, episode, candidate.url);
-            if (!targetUrl) return null;
-            // Only non-native embed candidates fall back to Akwam title lookup when no native server exists yet.
-            const allowFallback = servers.length === 0 && candidate.site !== "akwam" && candidate.site !== "laroza";
-            const streams = await resolveAllDirectStreams(
-              provider,
-              targetUrl,
-              enTitle.originalTitle,
-              kind,
-              season,
-              episode,
-              allowFallback,
-            );
-            return { candidate, provider, streams };
+            const details = await provider.getDetails(candidate, () => { attempt.transient = true; });
+            if (details.kind !== kind || !details.title) return null;
+            if (kind === "movie" && yearConflicts(`${details.title} ${details.year ?? ""}`, enTitle.year)) return null;
+            if (kind === "series" && seriesYearConflicts(details.year, enTitle.year, enTitle.lastYear)) return null;
+            if (!matchesKnownTitles(identityTitle(details.title), [...knownTitles, candidate.title], kind)) return null;
+            const pageEp = parseSeasonEpisode(details.title);
+            if (type === "tv" && ((pageEp.season != null && pageEp.season !== (season || 1)) || (pageEp.episode != null && pageEp.episode !== (episode || 1)))) return null;
+            const targets = await sourceTargets(provider, details, type, season, episode, attempt);
+            for (const target of targets) {
+              const streams = (await tryAllFromWatch(provider, target, attempt)).filter(stream =>
+                !fileConflicts(stream.directVideoUrl, kind, [...knownTitles,candidate.title], enTitle.year, season, episode));
+              if (streams.length) return { candidate, provider, streams };
+            }
+            return null;
           } catch {
+            attempt.transient = true;
             return null;
           }
         }),
@@ -815,8 +687,7 @@ async function resolveServersByTmdbUncached(
         const { candidate, provider, streams } = item;
         const uniqueStreams = streams.filter(
           (s) =>
-            !seenDirectUrls.has(s.directVideoUrl) &&
-            !(kind === "movie" && yearConflicts(decodeURIComponent(s.directVideoUrl.split("/").pop() ?? ""), enTitle.year)),
+            !seenDirectUrls.has(s.directVideoUrl),
         );
         if (uniqueStreams.length > 0) {
           usedSites.add(candidate.site);
@@ -836,7 +707,6 @@ async function resolveServersByTmdbUncached(
       return {
         title: enTitle.title,
         servers,
-        ...(unreliableEmbed ? { unreliableEmbed: true } : {}),
       };
     }
   }
@@ -844,110 +714,40 @@ async function resolveServersByTmdbUncached(
   return null;
 }
 
-async function resolveByTmdbUncached(
-  env: Env,
-  type: "movie" | "tv",
-  tmdbId: number,
-  season?: number,
-  episode?: number,
-): Promise<ResolvedDirect | null> {
-  const kind: MediaKind = type === "tv" ? "series" : "movie";
-  const found = await fetchResolveCandidateRounds(env, type, tmdbId);
-  if (!found) return null;
-  const { enTitle, nextRound } = found;
-  const tried = new Set<string>();
-
-  let round: Candidate[] | null;
-  while ((round = await nextRound())) {
-    for (const candidate of round) {
-      if (tried.has(candidate.url)) continue;
-      tried.add(candidate.url);
-    // Series: a candidate page is one season's page (Akwam titles carry
-    // it — "Dexter (الموسم 2)"), and a video page can be one episode's
-    // page ("...الحلقة 4"). Never resolve a request for season N /
-    // episode M from a page that declares a different season or episode:
-    // Akwam's details parser used to label every page's episodes as
-    // season 1, and Laroza used to default any bare title to episode 1,
-    // so without this filter a season-2 page or an episode-4 page listed
-    // first would hand back the wrong episode.
-    if (type === "tv") {
-      const declared = parseSeasonEpisode(candidate.title);
-      if (
-        season !== undefined &&
-        declared.season !== undefined &&
-        declared.season !== season
-      ) {
-        continue;
-      }
-      if (
-        episode !== undefined &&
-        declared.episode !== undefined &&
-        declared.episode !== episode
-      ) {
-        continue;
-      }
-    }
-    const provider = findProvider(candidate.site);
-    if (!provider) continue;
-    try {
-      const details = await provider.getDetails(candidate);
-      const targetUrl = await pickTargetUrl(provider, details, type, season, episode, candidate.url);
-      if (!targetUrl) continue;
-      const stream = await resolveBestDirectStream(
-        provider,
-        targetUrl,
-        enTitle.originalTitle,
-        kind,
-        season,
-        episode,
-      );
-      if (stream && isDirectMediaUrl(stream.directVideoUrl)) {
-        return {
-          directVideoUrl: stream.directVideoUrl,
-          title: enTitle.title,
-          quality: stream.quality,
-        };
-      }
-    } catch {
-      continue;
-    }
-    }
-  }
-
-  return null;
+// Remove presentation labels, not words that could identify a different work.
+function identityTitle(title: string): string {
+  return title.replace(/^\s*(?:فيلم|مسلسل|مشاهدة|مشاهده)\s+/gu, "").replace(/\s+(?:مترجم[هة]?|كامل[هة]?|اون لاين)\s*$/gu,"");
 }
 
-async function pickTargetUrl(
-  provider: Provider,
-  details: import("../providers/types.ts").MediaDetails,
-  type: "movie" | "tv",
-  season: number | undefined,
-  episode: number | undefined,
-  fallbackUrl: string,
-): Promise<string | null> {
-  if (type === "movie") {
-    return details.sources[0]?.url || fallbackUrl;
-  }
-  // Series: the matched show must actually contain the requested
-  // season/episode — never fall back to season/episode [0], which would
-  // hand the user a different episode, and never fall back to the
-  // page's first source when no season structure exists at all: a
-  // bare-title video page can be any episode (Laroza once returned an
-  // episode-4 file for an episode-1 request this way). If the episode
-  // cannot be verified, return null so the caller tries the next
-  // candidate (or falls back to embedwave).
-  if (details.seasons.length > 0) {
-    const seasonGroup = details.seasons.find((sg) => sg.season === (season || 1));
-    if (!seasonGroup) return null;
-    const ep = seasonGroup.episodes.find((e) => e.episode === (episode || 1));
-    if (!ep) return null;
-    try {
-      const epSources = await provider.getEpisodeSources(ep);
-      if (epSources.length > 0) return epSources[0].url;
-    } catch {
-      /* fall through to the episode page itself */
-    }
-    return ep.url;
-  }
-  return null;
-        }
+function fileConflicts(rawUrl: string, kind: MediaKind, titles: string[], year?: number, s?: number, e?: number): boolean {
+  let file: string;
+  try { file = decodeURIComponent(new URL(rawUrl).pathname.split("/").pop() || ""); } catch { return true; }
+  const name = file.replace(/\.(mp4|mkv|avi|webm)$/i,"").replace(/[._-]/g," ");
+  if (kind === "movie" && yearConflicts(name, year)) return true;
+  const ep = parseSeasonEpisode(name);
+  if (kind === "series" && ((ep.season != null && ep.season !== (s || 1)) || (ep.episode != null && ep.episode !== (e || 1)))) return true;
+  // A conventional release filename declares its title before the year,
+  // SxxExx or quality tag. Unlabelled/opaque files rely on the detail-page
+  // identity; don't treat encoded storage IDs or a transliteration as proof.
+  const match = name.match(/^(.+?)\s+(?:(?:19|20)\d{2}\b|s\d{1,2}e\d{1,3}\b|(?:360|480|720|1080|2160)p\b)/i);
+  if (!match) return false;
+  const label = match[1].trim();
+  if (label.length < 3 || !/\p{L}/u.test(label) || /^(file|video|movie|stream|download|episode|ep|s\d+|[a-f0-9]{8,})$/i.test(label)) return false;
+  const sameScript = titles.some(t => /[a-z]{2}/i.test(t) && /[a-z]{2}/i.test(label) || /\p{Script=Arabic}/u.test(t) && /\p{Script=Arabic}/u.test(label));
+  return sameScript && !matchesKnownTitles(label,titles,kind);
+}
+
+async function sourceTargets(
+  provider: Provider, details: import("../providers/types.ts").MediaDetails,
+  type: "movie" | "tv", s: number | undefined, e: number | undefined, attempt: ResolveAttempt,
+): Promise<string[]> {
+  const bounded = (urls: string[]) => [...new Set(urls.filter(Boolean))].slice(0,4);
+  if (type === "movie") return bounded(details.sources.map(src => src.url));
+  const season = s || 1, episode = e || 1;
+  const ep = details.seasons.find(x => x.season === season)?.episodes.find(x => x.episode === episode && x.season === season);
+  if (!ep) return [];
+  try {
+    const urls = (await provider.getEpisodeSources(ep)).map(x => x.url);
+    return bounded(urls.length ? urls : [ep.url]);
+  } catch { attempt.transient = true; return []; }
+}

@@ -736,7 +736,7 @@
                   <button id="embedSubClose" type="button" aria-label="إغلاق" class="min-w-[32px] min-h-[32px] rounded bg-[#232323] text-neutral-300 hover:text-white cursor-pointer">✕</button>
                 </div>
                 <div id="embedSubTracks" class="space-y-1 max-h-28 overflow-y-auto"></div>
-                <div class="text-neutral-400 leading-relaxed">بتتزامن تلقائي مع الفيديو في vidzee و vidsrc-pm. باقي السيرفرات بتبدأ لما تدوس تشغيل، ولو اتأخرت ظبطها من تحت.</div>
+                <div class="text-neutral-400 leading-relaxed">الترجمة بتستخدم توقيت الفيديو، وتقدر تظبطها من تحت.</div>
                 <div class="flex items-center justify-between gap-2">
                   <button id="embedSubPlay" type="button" class="min-h-[38px] px-3 rounded bg-[#e50914] text-white cursor-pointer">▶ ابدأ</button>
                   <span id="embedSubClock" dir="ltr" class="text-amber-300 text-sm">00:00</span>
@@ -1115,34 +1115,49 @@
       } catch (e) {}
       return null;
     }
-    // Embeds that play inside the sandboxed iframe (ad-free), verified live
-    // 2026-11-28. moviesapi matches by title, so it goes last.
-    function buildClientEmbedFallbacks(type, id, s = 1, e = 1) {
-      const tv = type === 'tv';
-      const defs = [
-        ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
-        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
-        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
-        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
-      ];
-      return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
+    // The resolver owns playback availability. Even a stale Worker response
+    // must never turn an embed template, an ad page, or an unknown link into a player.
+    function resolvedDirectServers(data) {
+      if (data?.ok !== true || !Array.isArray(data.servers)) return [];
+      const base = new URL(API_BASE);
+      return data.servers.filter(s => s && !s.ads && !s.embed && Array.isArray(s.qualities))
+        .map(s => ({ name: s.name, qualities: s.qualities.flatMap(q => {
+          if (!q || typeof q.stream !== 'string') return [];
+          try {
+            const url = new URL(q.stream, base);
+            if (url.origin !== base.origin || url.username || url.password || url.pathname !== '/stream' || !url.searchParams.get('t')) return [];
+            const quality = { quality: q.quality, stream: url.href, size: q.size };
+            if (typeof q.direct === 'string') {
+              try { const direct = new URL(q.direct); if (direct.protocol === 'https:' && !direct.username && !direct.password) quality.direct = direct.href; } catch {}
+            }
+            if (typeof q.download === 'string') {
+              try {
+                const dl = new URL(q.download, base);
+                if (dl.origin === url.origin && !dl.username && !dl.password && dl.pathname === url.pathname
+                    && dl.searchParams.get('t') === url.searchParams.get('t') && dl.searchParams.get('dl') === '1') quality.download = dl.href;
+              } catch {}
+            }
+            return [quality];
+          } catch { return []; }
+        }) })).filter(s => s.qualities.length);
     }
-    // Embeds that refuse a sandboxed iframe (verified live 2026-11-28), so
-    // they run without one and may open ad popups (the Android app blocks
-    // those natively). Ordered by catalogue depth for older titles; always
-    // listed after the ad-free servers, labelled "Server N (ads)", and never
-    // picked automatically.
-    function buildAdServers(type, id, s = 1, e = 1) {
-      const tv = type === 'tv';
-      const defs = [
-        tv ? `https://vidnest.fun/tv/${id}/${s}/${e}` : `https://vidnest.fun/movie/${id}`,
-        tv ? `https://vidsrc.to/embed/tv/${id}/${s}/${e}` : `https://vidsrc.to/embed/movie/${id}`,
-        tv ? `https://vidrock.net/tv/${id}/${s}/${e}` : `https://vidrock.net/movie/${id}`,
-        tv ? `https://vidsrc.me/embed/tv?tmdb=${id}&season=${s}&episode=${e}` : `https://vidsrc.me/embed/movie?tmdb=${id}`,
-        tv ? `https://embedwave.cc/embed/tv/${id}/${s}/${e}` : `https://embedwave.cc/embed/movie/${id}`,
-        tv ? `https://www.2embed.cc/embedtv/${id}&s=${s}&e=${e}` : `https://www.2embed.cc/embed/${id}`,
-      ];
-      return defs.map((stream, i) => ({ name: `Server ${i + 1}`, embed: true, ads: true, qualities: [{ quality: 'HD', stream }] }));
+    // v1 did not bind sources to a title/episode. Never treat its legacy
+    // payload (or an HTTP error page) as a playable response.
+    function readResolveEnvelope(status, data, type, id, s, e) {
+      const fail = error => ({ ok: false, error, servers: [] });
+      if (status === 429) return fail('rate_limited');
+      const m = data?.media;
+      if (data?.resolveVersion !== 2 || !m || m.type !== type || m.id !== Number(id)
+          || m.s !== (type === 'tv' ? Number(s || 1) : null)
+          || m.e !== (type === 'tv' ? Number(e || 1) : null)) return fail('upstream_unavailable');
+      if (status === 404 && data.error === 'not_found') return fail('not_found');
+      if (status !== 200 || data.ok !== true || !Array.isArray(data.servers)) return fail('upstream_unavailable');
+      return { ...data, servers: resolvedDirectServers(data) };
+    }
+    function unavailableMessage(data) {
+      if (data?.error === 'rate_limited') return 'طلبات كتير في وقت قصير. جرّب بعد شوية.';
+      if (data?.error === 'not_found' || data?.ok === true) return 'لا يوجد مصدر تشغيل مؤكد لهذا العمل حالياً.';
+      return 'تعذّر الاتصال بخدمة التشغيل حالياً. جرّب مرة أخرى.';
     }
     // Posters go through the Worker's /img proxy (edge-cached). If one
     // still fails, retry it once straight from image.tmdb.org, then give
@@ -1165,6 +1180,7 @@
 
 
     let currentItem = null;
+    let playbackGeneration = 0;
     let selectedSeason = 1;
     let selectedEpisode = 1;
     let debounceTimer = null;
@@ -1566,13 +1582,13 @@
       const pool = [...(homeData.mostWatched || []), ...(homeData.topRated || []), ...(homeData.upcoming || [])];
       const seen = new Set();
       heroItems = pool.filter((i) => {
-        if (!i || !i.backdrop_path) return false;
+        if (!i || i.catalog_only || !(Number(i.id) > 0) || !i.backdrop_path) return false;
         const k = `${i.media_type}:${i.id}`;
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
       }).slice(0, 6);
-      if (!heroItems.length && pool[0]) heroItems = [pool[0]];
+      if (!heroItems.length) heroItems = pool.filter(i => i && !i.catalog_only && Number(i.id) > 0).slice(0, 1);
       if (!heroItems.length) {
         heroItem = null;
         hero.classList.add('hidden');
@@ -1661,13 +1677,14 @@
     document.getElementById('heroPlayBtn').addEventListener('click', async () => {
       if (!heroItem) return;
       const type = heroItem.media_type === 'tv' || (!heroItem.media_type && heroItem.name) ? 'tv' : 'movie';
-      await openDetails(heroItem.id, type);
+      if (!await openDetails(heroItem.id, type)) return;
       const entry = currentResumeEntry();
       pendingResume = entry ? entry.t : null;
       playActiveStream();
     });
 
     async function loadHome() {
+      ++browseReqId;
       showHomeView();
       const sectionsEl = document.getElementById('homeSections');
       sectionsEl.innerHTML = '<div class="animate-pulse bg-[#181818] rounded-xl h-64 border border-neutral-800"></div>';
@@ -1797,7 +1814,12 @@
 
     const egyptTop10Filter = { netflix: 'all', shahid: 'all', yango: 'all', watchit: 'all' };
 
+    function catalogOnlyTile(item) {
+      return `<article class="pcard w-32 sm:w-40 lg:w-44"><h4>${escHtml(item.title || item.name || 'بدون عنوان')}</h4><span>للعرض فقط · تشغيل غير متاح</span></article>`;
+    }
+
     function top10PlatformCardHtml(item) {
+      if (item.catalog_only || !(Number(item.id) > 0)) return catalogOnlyTile(item);
       const title = (item.title || item.name || 'بدون عنوان').replace(/"/g, '&quot;');
       const date = item.release_date || item.first_air_date || '';
       const year = date ? date.slice(0, 4) : '';
@@ -2090,6 +2112,7 @@
     }
 
     function homeCardHtml(item, rankNum = 0) {
+      if (item.catalog_only || !(Number(item.id) > 0)) return catalogOnlyTile(item);
       const title = (item.title || item.name || 'بدون عنوان').replace(/"/g, '&quot;');
       const date = item.release_date || item.first_air_date || '';
       const year = date ? date.slice(0, 4) : '';
@@ -2156,27 +2179,7 @@
     }
 
     async function openContinueEntry(type, id, s, e) {
-      await openDetails(id, type, type === 'tv' ? s : null, type === 'tv' ? e : null);
-      if (type === 'tv' && currentItem) {
-        const seasons = (currentItem.seasons || []).filter((x) => x.season_number > 0);
-        if (seasons.some((x) => x.season_number === s)) {
-          selectedSeason = s;
-          seasonSelect.value = String(s);
-          const season = seasons.find((x) => x.season_number === s);
-          renderEpisodes(season?.episode_count || 10);
-        }
-        selectedEpisode = e;
-        document.querySelectorAll('.ep-btn').forEach((b, i) => {
-          const on = i + 1 === e;
-          b.classList.toggle('bg-[#e50914]', on);
-          b.classList.toggle('border-[#e50914]', on);
-          b.classList.toggle('text-white', on);
-          b.classList.toggle('bg-[#232323]', !on);
-          b.classList.toggle('border-[#737373]', !on);
-          b.classList.toggle('text-neutral-200', !on);
-        });
-        updateResumeButton();
-      }
+      if (!await openDetails(id, type, type === 'tv' ? s : null, type === 'tv' ? e : null)) return;
       const entry = currentResumeEntry();
       pendingResume = entry ? entry.t : null;
       playActiveStream();
@@ -2370,7 +2373,7 @@
         const data = await res.json();
         if (seq !== suggestSeq) return;
         if (searchInput.value.trim() !== q) return;
-        renderSuggestItems((data.results || []).filter((i) => !i.providerUrl).slice(0, 6), false);
+        renderSuggestItems((data.results || []).filter((i) => !i.catalog_only && Number(i.id) > 0).slice(0, 6), false);
       } catch (e) {}
     }
     searchInput.addEventListener('focus', () => {
@@ -2393,6 +2396,7 @@
     // Search function with Debounce
     searchInput.addEventListener('input', (e) => {
       const q = e.target.value.trim();
+      ++browseReqId;
       clearSearch.classList.toggle('hidden', !q);
       clearTimeout(debounceTimer);
       clearTimeout(suggestTimer);
@@ -2502,19 +2506,23 @@
     async function executeSearch(query) {
       saveRecentSearch(query);
       hideSuggest();
-      ++browseReqId;
+      const seq = ++browseReqId;
       browseState = null;
       document.getElementById('gridFilterBar')?.classList.add('hidden');
       renderLoading();
       try {
         const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}`);
+        if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
+        if (seq !== browseReqId) return;
+        if (data?.ok === false || !Array.isArray(data?.results)) throw new Error('search_failed');
         lastSearchRaw = data.results || [];
         lastSearchQuery = query;
         searchFilterState = { type: 'all', rating: 0, year: '', sort: 'relevance' };
         renderSearchFilterBar();
         applySearchFilters();
       } catch (e) {
+        if (seq !== browseReqId) return;
         document.getElementById('searchFilterBar')?.classList.add('hidden');
         showError('تعذر إتمام البحث. حاول مرة أخرى.');
       }
@@ -2602,10 +2610,13 @@
     ];
 
     function mergeUniqueBrowseItems(existing, incoming) {
-      const seen = new Set(existing.map((i) => `${i.media_type}:${i.id}`));
+      const keyOf = i => Number(i.id) > 0
+        ? `${i.media_type}:${i.id}`
+        : JSON.stringify([i.media_type, i.providerUrl || i.title || i.name, i.year || i.release_date || i.first_air_date || '']);
+      const seen = new Set(existing.map(keyOf));
       const out = existing.slice();
       for (const item of incoming) {
-        const key = `${item.media_type}:${item.id}`;
+        const key = keyOf(item);
         if (!seen.has(key)) {
           seen.add(key);
           out.push(item);
@@ -2620,7 +2631,10 @@
         const p = { ...params, type, page: String(page) };
         delete p.alsoTv;
         const res = await fetch(`${API_BASE}/api/browse?${new URLSearchParams(p).toString()}`);
-        return res.json();
+        if (!res.ok) throw new Error('browse_failed');
+        const data = await res.json();
+        if (data?.ok === false || !Array.isArray(data?.results)) throw new Error('browse_failed');
+        return data;
       }));
       const results = pages.flatMap((d) => d.results || []);
       if (params.alsoTv) results.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
@@ -3024,29 +3038,24 @@
 
       mediaGrid.innerHTML = items.map(item => {
         const rawTitle = item.title || item.name || 'بدون عنوان';
-        const safeTitle = rawTitle.replace(/"/g, '&quot;');
+        const safeTitle = escHtml(rawTitle);
         const date = item.release_date || item.first_air_date || '';
         const year = date ? date.slice(0, 4) : '';
-        const rating = item.vote_average ? item.vote_average.toFixed(1) : '7.5';
-        // Provider-only entries carry a full poster URL and a provider link
-        // (no TMDB id): prefer the full URL, and open the provider page.
+        const rating = Number(item.vote_average) > 0 ? Number(item.vote_average).toFixed(1) : '';
+        // Unmatched catalog metadata can be displayed, but must not be playable.
         const poster = item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/181818/a3a3a3?text=No+Poster');
         const mediaType = item.media_type || (item.name ? 'tv' : 'movie');
         const kind = mediaType === 'tv' ? 'مسلسل' : 'فيلم';
-        const href = item.providerUrl ? item.providerUrl : cardHref(mediaType, item.id);
-        const linkAttrs = item.providerUrl
-          ? `href="${href}" target="_blank" rel="noopener"`
-          : `href="${href}" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${item.id}, '${mediaType}');}"`;
-        const metaRight = item.provider
-          ? `<span class="text-blue-400 font-semibold">${item.provider} ↗</span>`
-          : `<span>${year ? kind : ''}</span>`;
-
-        const dataAttrs = item.providerUrl ? '' : ` data-media-type="${mediaType}" data-media-id="${item.id}" data-media-title="${safeTitle}"`;
+        const catalogOnly = !!item.catalog_only || !(Number(item.id) > 0);
+        const tag = catalogOnly ? 'article' : 'a';
+        const linkAttrs = catalogOnly ? '' : `href="${cardHref(mediaType, item.id)}" onclick="if(!isModifiedCardClick(event)){event.preventDefault();openDetails(${Number(item.id)}, '${mediaType}');}"`;
+        const metaRight = catalogOnly ? '<span>للعرض فقط · تشغيل غير متاح</span>' : `<span>${year ? kind : ''}</span>`;
+        const dataAttrs = catalogOnly ? '' : ` data-media-type="${mediaType}" data-media-id="${Number(item.id)}" data-media-title="${safeTitle}"`;
         return `
-          <a ${linkAttrs}${dataAttrs} class="block group cursor-pointer bg-[#181818] rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-400 sm:hover:scale-[1.03] transition duration-200">
+          <${tag} ${linkAttrs}${dataAttrs} class="block group ${catalogOnly ? '' : 'cursor-pointer'} bg-[#181818] rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-400 sm:hover:scale-[1.03] transition duration-200">
             <div class="relative aspect-[2/3] bg-neutral-900 overflow-hidden pointer-events-none">
-              <img src="${poster}" alt="${safeTitle}" loading="lazy" draggable="false" class="w-full h-full object-cover pointer-events-none select-none" />
-              <span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-amber-400 text-[11px] font-extrabold">★ ${rating}</span>
+              <img src="${escHtml(poster)}" alt="${safeTitle}" loading="lazy" draggable="false" class="w-full h-full object-cover pointer-events-none select-none" />
+              ${rating ? `<span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-amber-400 text-[11px] font-extrabold">★ ${rating}</span>` : ''}
               <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/80 text-neutral-200 text-[10px] font-bold">${kind}</span>
             </div>
             <div class="p-2.5 bg-[#181818] pointer-events-none">
@@ -3057,7 +3066,7 @@
                 ${metaRight}
               </div>
             </div>
-          </a>
+          </${tag}>
         `;
       }).join('');
       if (browseState && browseState.items === items) renderLoadMore();
@@ -3178,9 +3187,11 @@
     let detailsOpenSeq = 0;
     async function openDetails(id, mediaType, wantSeason = null, wantEpisode = null) {
       const mySeq = ++detailsOpenSeq;
+      retirePlayback();
+      currentItem = null;
       try {
         const fetched = await fetchTmdbJson(`/${mediaType}/${id}`, { append: 'translations' });
-        if (!fetched) throw new Error('details_failed');
+        if (!fetched || String(fetched.id) !== String(id)) throw new Error('details_failed');
         // A newer open (fast taps) won: never paint this older movie over it.
         if (mySeq !== detailsOpenSeq) return;
         currentItem = fetched;
@@ -3272,8 +3283,9 @@
         updateMyListButton();
         loadTrailerAndSimilar(id, mediaType);
         prefetchResolve(mediaType === 'tv' ? 'tv' : 'movie', currentItem.id, mediaType === 'tv' ? selectedSeason : undefined, mediaType === 'tv' ? selectedEpisode : undefined);
+        return true;
       } catch (err) {
-        alert('تعذر فتح تفاصيل العمل.');
+        if (mySeq === detailsOpenSeq) alert('تعذر فتح تفاصيل العمل.');
       }
     }
 
@@ -3423,19 +3435,23 @@
       const currentSeasonObj = seasons.find((s) => s.season_number === selectedSeason) || seasons[0];
       const epCount = currentSeasonObj?.episode_count || 10;
       renderEpisodes(epCount, wantEpisode || 1);
-      fetchSeasonEpisodes(tv.id, selectedSeason, tv.id).then((seasonData) => {
-        if (seasonData && currentItem && currentItem.id === tv.id && selectedSeason === Number(seasonSelect.value)) {
+      const seasonAtRequest = selectedSeason;
+      fetchSeasonEpisodes(tv.id, seasonAtRequest, tv.id).then((seasonData) => {
+        if (seasonData && currentItem && currentItem.id === tv.id && selectedSeason === seasonAtRequest) {
           renderEpisodes(epCount, selectedEpisode, seasonData);
         }
       });
 
       seasonSelect.onchange = (e) => {
+        retirePlayback();
+        playerContainer.classList.add('hidden');
         selectedSeason = Number(e.target.value);
         const s = seasons.find(x => x.season_number === selectedSeason);
         const cnt = s?.episode_count || 10;
         renderEpisodes(cnt, 1);
-        fetchSeasonEpisodes(tv.id, selectedSeason, tv.id).then((seasonData) => {
-          if (seasonData && currentItem && currentItem.id === tv.id && selectedSeason === Number(seasonSelect.value)) {
+        const seasonAtRequest = selectedSeason;
+        fetchSeasonEpisodes(tv.id, seasonAtRequest, tv.id).then((seasonData) => {
+          if (seasonData && currentItem && currentItem.id === tv.id && selectedSeason === seasonAtRequest) {
             renderEpisodes(cnt, selectedEpisode, seasonData);
           }
         });
@@ -3506,6 +3522,7 @@
     }
 
     function selectEpisode(epNum, btn) {
+      retirePlayback();
       selectedEpisode = epNum;
       skipIntroDismissedForCurrent = false;
       clearAutoNext();
@@ -3532,6 +3549,11 @@
       }
     }
 
+    function activeMediaKey() {
+      if (!currentItem) return null;
+      const type = currentItem.media_type;
+      return resolveKey(type, currentItem.id, type === 'tv' ? selectedSeason : 0, type === 'tv' ? selectedEpisode : 0);
+    }
     function resolveKey(type, id, s, e) {
       return `${type}:${id}:${s || 0}:${e || 0}`;
     }
@@ -3545,7 +3567,7 @@
     // concurrent requests and reusing fresh prefetched results.
     async function fetchResolve(type, id, s, e) {
       const key = resolveKey(type, id, s, e);
-      if (lastResolved && lastResolved.key === key && lastResolved.data && ((lastResolved.data.ok && Date.now() - (lastResolved.data._at || 0) < RESOLVE_REUSE_OK_MS) || (Date.now() - (lastResolved.at || 0) < 60000))) {
+      if (lastResolved?.key === key && lastResolved.data?.ok && Date.now() - lastResolved.at < RESOLVE_REUSE_OK_MS) {
         return lastResolved.data;
       }
       if (inflightResolves.has(key)) {
@@ -3559,10 +3581,9 @@
       const task = (async () => {
         try {
           const res = await fetch(`${API_BASE}/api/resolve?${params.toString()}`, { signal: controller.signal });
-          const data = await res.json().catch(() => null);
-          if (data && Array.isArray(data.servers)) {
-            data._at = Date.now();
-            lastResolved = { key, data, at: Date.now() };
+          const data = readResolveEnvelope(res.status, await res.json().catch(() => null), type, id, s, e);
+          if (data.ok && data.servers.length) {
+            if (activeMediaKey() === key) lastResolved = { key, data, at: Date.now() };
           }
           return data || null;
         } catch (err) {
@@ -3641,6 +3662,15 @@
       videoNative.querySelectorAll('track').forEach((tr) => tr.remove());
     }
 
+    function retirePlayback() {
+      ++playbackGeneration;
+      resetServerWatchdogState();
+      resetPlayer();
+      currentServers = null;
+      selectedServerIdx = selectedQualityIdx = 0;
+      renderServerControls();
+    }
+
     function resetPlayer() {
       trackProgress(true);
       clearAutoNext();
@@ -3658,7 +3688,7 @@
       videoNative.removeAttribute('src');
       videoNative.load();
       videoNative.classList.add('hidden');
-      videoIframe.src = '';
+      videoIframe.removeAttribute('src');
       videoIframe.classList.remove('hidden');
       hideIframeSpinner();
       hidePlayerStatus();
@@ -3763,19 +3793,20 @@
       if (watchedServerIdx === selectedServerIdx && serverStartTimer) return; // same server, budget already running
       clearServerWatchdogs();
       watchedServerIdx = selectedServerIdx;
+      const generation = playbackGeneration;
       serverStartTimer = setTimeout(() => {
         serverStartTimer = null;
-        if (!nativeActive || selectedServerIdx !== watchedServerIdx) return;
+        if (!nativeActive || generation !== playbackGeneration || selectedServerIdx !== watchedServerIdx) return;
         if (videoNative.readyState < 3) skipToNextServer('⏱️ السيرفر ما اشتغلش خلال 25 ثانية');
       }, SERVER_START_MS);
     }
 
     function armServerStallWatchdog() {
       if (serverStallTimer || !nativeActive) return;
-      const idx = selectedServerIdx;
+      const idx = selectedServerIdx, generation = playbackGeneration;
       serverStallTimer = setTimeout(() => {
         serverStallTimer = null;
-        if (!nativeActive || selectedServerIdx !== idx) return;
+        if (!nativeActive || generation !== playbackGeneration || selectedServerIdx !== idx) return;
         if (videoNative.readyState < 3) skipToNextServer('⚠️ السيرفر وقف أكتر من 40 ثانية');
       }, SERVER_STALL_MS);
     }
@@ -3791,9 +3822,9 @@
         if (!triedServerIdx.has(j)) { next = j; break; }
       }
       if (next < 0) {
-        nativeActive = false;
-        videoNative.pause();
-        hideIframeSpinner();
+        resetPlayer();
+        videoIframe.classList.add('hidden');
+        lastResolved = null;
         showPlayerStatus('⚠️ جربنا كل السيرفرات ومفيش واحد اشتغل دلوقتي. جرّب تاني بعد شوية.');
         return;
       }
@@ -3811,8 +3842,9 @@
 
     function armNativePlayTimeout() {
       clearNativePlayTimeout();
+      const generation = playbackGeneration;
       nativePlayTimer = setTimeout(() => {
-        if (!nativeActive) return;
+        if (!nativeActive || generation !== playbackGeneration) return;
         // 45s with no playable data: the stream is dead, not just slow.
         // The CDN can take well over 15s to deliver the first bytes on a
         // cold start (verified live: Interstellar 1080p needed over 15s
@@ -3829,7 +3861,25 @@
       hideIframeSpinner();
       fallbackFromDirectToProxyOrNext(false);
     });
+    let historyGeneration = -1;
     videoNative.addEventListener('playing', () => {
+      if (!nativeActive || !currentItem) return;
+      if (historyGeneration !== playbackGeneration) {
+        historyGeneration = playbackGeneration;
+        const type = currentItem.media_type;
+        const s = type === 'tv' ? selectedSeason : 0;
+        const e = type === 'tv' ? selectedEpisode : 0;
+        recordViewOnce(type, currentItem.id, s, e);
+        const gIds = Array.isArray(currentItem.genres) ? currentItem.genres.map((g) => g.id).filter(Boolean) : [];
+        const rt = Number(currentItem.runtime) || (Array.isArray(currentItem.episode_run_time) && Number(currentItem.episode_run_time[0])) || 0;
+        recordHistoryEntry(type, currentItem.id, s || 0, e || 0, {
+          title: currentItem.title || currentItem.name || '',
+          poster: currentItem.poster_path ? `${IMG_BASE}${currentItem.poster_path}` : '',
+          kind: type,
+          ...(gIds.length ? { genreIds: gIds } : {}),
+          ...(rt > 0 ? { runtime: Math.round(rt) } : {}),
+        });
+      }
       clearNativePlayTimeout();
       clearServerWatchdogs();
       hideIframeSpinner();
@@ -3905,7 +3955,7 @@
     videoNative.addEventListener('seeked', () => trackProgress(true));
     videoNative.addEventListener('ended', () => {
       const meta = currentProgressMeta();
-      if (meta) markWatchedEntry(meta.type, currentItem.id, meta.s, meta.e, meta);
+      if (meta && nativeActive) markWatchedEntry(meta.type, currentItem.id, meta.s, meta.e, meta);
       updateResumeButton();
       if (sleepMode === 'ep') {
         clearSleepTimer();
@@ -4005,7 +4055,7 @@
     }
 
     // Server + quality selection. currentServers is the servers array from
-    // the last /api/resolve (native server first, embedwave last).
+    // the latest confirmed native /api/resolve response.
     function selectedServer() {
       return currentServers ? currentServers[selectedServerIdx] : null;
     }
@@ -4025,11 +4075,6 @@
       return Boolean(server && (server.embed || isEmbedwaveServer(server)));
     }
 
-    // Sandbox flags for the embedwave iframe: scripts + same-origin so the
-    // player can run, but NO allow-popups / allow-top-navigation, so its
-    // ads cannot open tabs or hijack the page.
-    const EMBEDWAVE_SANDBOX = 'allow-same-origin allow-scripts allow-presentation allow-forms';
-
     function renderServerControls() {
       const wrap = document.getElementById('serverControls');
       const serversRow = document.getElementById('serversRow');
@@ -4047,20 +4092,7 @@
         b.className = 'min-h-[44px] px-3.5 py-1.5 rounded-md text-xs font-bold border transition ' + (idx === selectedServerIdx
           ? 'bg-[#e50914] border-[#e50914] text-white'
           : 'bg-[#232323] border-[#737373] text-neutral-200 hover:border-white');
-        if (server.ads) {
-          b.className = 'min-h-[60px] min-w-[104px] px-5 py-2 rounded-lg text-sm font-black border-2 transition flex flex-col items-center justify-center leading-tight ' + (idx === selectedServerIdx
-            ? 'bg-[#e50914] border-[#e50914] text-white'
-            : 'bg-[#232323] border-[#737373] text-neutral-100 hover:border-white');
-          const t1 = document.createElement('span');
-          t1.textContent = server.name;
-          const t2 = document.createElement('span');
-          t2.className = 'text-[11px] font-bold opacity-80';
-          t2.textContent = '(ads)';
-          b.appendChild(t1);
-          b.appendChild(t2);
-        } else {
-          b.textContent = server.name;
-        }
+        b.textContent = server.name;
         b.addEventListener('click', () => {
           captureCurrentPlaybackTime();
           selectedServerIdx = idx;
@@ -4102,31 +4134,12 @@
       clearAutoNext();
       const server = selectedServer();
       const quality = selectedQuality();
-      if (!server || !quality) { loadEmbedFallback(); return; }
+      if (!server || !quality || isEmbedServer(server) || server.ads) { showPlayerStatus(unavailableMessage({error:'not_found'})); return; }
       hideModalBackdrop();
       playerContainer.classList.remove('hidden');
-      if (isEmbedServer(server)) {
-        resetPlayer();
-        // embedwave always plays sandboxed (ads blocked): scripts +
-        // same-origin so the player can run, but no popups or
-        // top-navigation.
-        // In the Android app the shell blocks popups/redirects/ad hosts
-        // natively, so the player runs unsandboxed (sandbox-detecting
-        // embeds then work too).
-        clearServerWatchdogs();
-        if (IN_APP || server.ads) videoIframe.removeAttribute('sandbox');
-        else videoIframe.setAttribute('sandbox', EMBEDWAVE_SANDBOX);
-        showIframeSpinner();
-        videoIframe.src = quality.stream;
-        playerContainer.classList.remove('hidden');
-        updatePlayerToolbarVisibility(true);
-        esSigSeen = false; esSetRunning(false);
-        embedSubInit();
-        return;
-      }
       embedSubStop(true);
       hideIframeSpinner();
-      videoIframe.src = '';
+      videoIframe.removeAttribute('src');
       videoIframe.classList.add('hidden');
       nativeActive = true;
       showIframeSpinner('⏳ جاري بدء البث المباشر...');
@@ -4148,8 +4161,7 @@
     }
 
     // Native player failure: try the next quality of the same server
-    // first; only when no quality is left, fall back to the sandboxed
-    // embedwave server.
+    // first, then another confirmed direct source.
     function tryNextQualityOrFallback() {
       const server = selectedServer();
       if (server && !isEmbedServer(server) && selectedQualityIdx < server.qualities.length - 1) {
@@ -4160,47 +4172,7 @@
         showToast('الجودة السابقة مش شغالة — جارٍ تجربة جودة أخرى…');
         return;
       }
-      loadEmbedFallback();
-    }
-
-    // Embed fallback: pick the embedwave server if it exists and is not
-    // already selected (sandboxed, ads blocked). When there is no embed
-    // server at all, say so — never open an unsandboxed player, so no
-    // popup can appear. Also forgets a dead native resolve result for
-    // this key so the download button re-resolves instead of reusing
-    // the dead link.
-    function loadEmbedFallback() {
-      if (!currentItem) return;
-      hideModalBackdrop();
-      playerContainer.classList.remove('hidden');
-      const type = currentItem.media_type === 'tv' ? 'tv' : 'movie';
-      const s = type === 'tv' ? selectedSeason : undefined;
-      const e = type === 'tv' ? selectedEpisode : undefined;
-      const key = resolveKey(type, currentItem.id, s, e);
-      if (lastResolved && lastResolved.key === key && lastResolved.data && lastResolved.data.ok) {
-        lastResolved = null;
-      }
-      if (!currentServers) {
-        showPlayerStatus('⚠️ لا يوجد مصدر شغّال لهذا العمل حالياً.');
-        return;
-      }
-      const curIsEmbed = isEmbedServer(selectedServer());
-      const startIdx = curIsEmbed ? selectedServerIdx + 1 : 0;
-      let nextEmbedIdx = -1;
-      for (let i = startIdx; i < currentServers.length; i++) {
-        if (isEmbedServer(currentServers[i]) && !currentServers[i].ads) {
-          nextEmbedIdx = i;
-          break;
-        }
-      }
-      if (nextEmbedIdx >= 0) {
-        selectedServerIdx = nextEmbedIdx;
-        selectedQualityIdx = 0;
-        renderServerControls();
-        playSelected();
-        return;
-      }
-      showPlayerStatus('⚠️ لا يوجد مصدر شغّال لهذا العمل حالياً.');
+      skipToNextServer('⚠️ المصدر الحالي غير متاح');
     }
 
     function showToast(msg) {
@@ -4282,7 +4254,7 @@
 
     document.getElementById('btnTrailer').addEventListener('click', () => {
       if (!trailerKey) return;
-      resetPlayer();
+      retirePlayback();
       hideModalBackdrop();
       playerContainer.classList.remove('hidden');
       videoIframe.removeAttribute('sandbox');
@@ -4672,7 +4644,7 @@
       const tr = esTracks.find((t) => subLangOf(t) === pref) || esTracks.find((t) => subLangOf(t) === 'ar');
       if (tr && await esUseTrack(tr, true)) showToast('الترجمة العربية جاهزة وهتشتغل تلقائي مع التشغيل');
     }
-    // Real auto-sync: some embeds (vidzee, vidsrc-pm/vidprime) post their
+    // Some embedded trailers post their
     // playback time to the parent page, so the Arabic cues follow the video.
     window.addEventListener('message', (ev) => {
       if (!ev || !videoIframe || ev.source !== videoIframe.contentWindow) return;
@@ -4920,6 +4892,7 @@
       try {
         await fetch(`${API_BASE}/api/server-report`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: srv.name }) });
       } catch (e) {}
+      if (selectedServer() !== srv) return;
       serverPenaltyCache = { at: 0, map: null };
       showToast('🙏 تم الإبلاغ عن السيرفر، شكراً');
       if (currentServers && currentServers.length > 1) skipToNextServer('🚫 السيرفر ده مش شغال');
@@ -4948,32 +4921,23 @@
       const s = type === 'tv' ? selectedSeason : undefined;
       const e = type === 'tv' ? selectedEpisode : undefined;
       const key = resolveKey(type, currentItem.id, s, e);
-      recordViewOnce(type, currentItem.id, s, e);
-      const gIds = Array.isArray(currentItem.genres) ? currentItem.genres.map((g) => g.id).filter(Boolean) : [];
-      const rt = Number(currentItem.runtime) || (Array.isArray(currentItem.episode_run_time) && Number(currentItem.episode_run_time[0])) || 0;
-      recordHistoryEntry(type, currentItem.id, s || 0, e || 0, {
-        title: currentItem.title || currentItem.name || '',
-        poster: currentItem.poster_path ? `${IMG_BASE}${currentItem.poster_path}` : '',
-        kind: type,
-        ...(gIds.length ? { genreIds: gIds } : {}),
-        ...(rt > 0 ? { runtime: Math.round(rt) } : {}),
-      });
+      retirePlayback();
+      const generation = playbackGeneration;
+      const isCurrent = () => generation === playbackGeneration && activeMediaKey() === key;
       hideModalBackdrop();
       playerContainer.classList.remove('hidden');
       showPlayerStatus('⏳ جاري تجهيز مشغّل بدون إعلانات...');
       const slowStatusTimer = setTimeout(() => {
-        showPlayerStatus('⏳ البحث عن المصدر بياخد وقت أكتر من المعتاد، ثواني ويشتغل...');
+        if (isCurrent()) showPlayerStatus('⏳ البحث عن المصدر بياخد وقت أكتر من المعتاد، ثواني ويشتغل...');
       }, 6000);
       const resolved = await fetchResolve(type, currentItem.id, s, e);
       clearTimeout(slowStatusTimer);
-      selectedServerIdx = 0;
-      selectedQualityIdx = 0;
-      currentServers = (resolved && Array.isArray(resolved.servers))
-        ? resolved.servers
-        : buildClientEmbedFallbacks(type, currentItem.id, s || 1, e || 1);
-      currentServers = currentServers.concat(buildAdServers(type, currentItem.id, s || 1, e || 1));
-      currentServers = rankServersByReports(currentServers, await fetchServerPenalties());
-      resetServerWatchdogState();
+      if (!isCurrent()) return;
+      let servers = resolved?.ok === true ? resolved.servers : [];
+      if (servers.length > 1) servers = rankServersByReports(servers, await fetchServerPenalties());
+      if (!isCurrent()) return;
+      currentServers = servers;
+      selectedServerIdx = selectedQualityIdx = 0;
       const prefSrvName = readPrefServerMap()[type];
       if (prefSrvName && currentServers.length > 1) {
         const prefIdx = currentServers.findIndex((srv) => srv && srv.name === prefSrvName && !isEmbedServer(srv));
@@ -4982,16 +4946,13 @@
       document.getElementById('downloadPicker').classList.add('hidden');
       document.getElementById('botCodePanel').classList.add('hidden');
       renderServerControls();
-      if (resolved && Array.isArray(resolved.servers)) {
-        lastResolved = { key, data: resolved };
-        syncDownloadButtonState(resolved);
-      }
-      if (resolved && resolved.ok) {
-        playSelected();
+      syncDownloadButtonState(resolved);
+      if (!currentServers.length) {
+        videoIframe.classList.add('hidden');
+        showPlayerStatus(unavailableMessage(resolved));
         return;
       }
-      // No direct source: fall back to the sandboxed embed servers.
-      loadEmbedFallback();
+      playSelected();
     }
 
     // Direct Download & Telegram Bot Request
@@ -5011,13 +4972,8 @@
       if (iconEl) iconEl.innerText = '⏳';
       if (labelEl) labelEl.innerText = 'جاري تجهيز الرابط...';
       try {
-        let resolved = (lastResolved && lastResolved.key === key) ? lastResolved.data : null;
-        if (!resolved) {
-          resolved = await fetchResolve(type, currentItem.id, s, e);
-          if (resolved && Array.isArray(resolved.servers)) {
-            lastResolved = { key, data: resolved };
-          }
-        }
+        const resolved = await fetchResolve(type, currentItem.id, s, e);
+        if (activeMediaKey() !== key) return;
         syncDownloadButtonState(resolved);
         const qualities = getDownloadQualities(resolved);
         if (qualities.length > 1) {
@@ -5029,6 +4985,7 @@
             b.className = 'min-h-[44px] px-3 py-1.5 rounded-md text-xs font-bold border bg-[#232323] border-[#737373] text-neutral-200 hover:border-white transition';
             b.textContent = q.quality;
             b.addEventListener('click', () => {
+              if (activeMediaKey() !== key) return;
               picker.classList.add('hidden');
               downloadQuality(q, key);
             });
@@ -5044,6 +5001,7 @@
         showToast('هذا العمل متاح للمشاهدة الأونلاين فقط ولا يتوفر له ملف MP4 مباشر حالياً');
       } finally {
         btnDirectDownload.disabled = false;
+        if (activeMediaKey() !== key) return;
         if (!lastResolved || lastResolved.key !== key) {
           if (iconEl) iconEl.innerText = prevIcon || '⬇';
           if (labelEl) labelEl.innerText = prevLabel || 'تحميل مباشر (.mp4)';
@@ -5104,13 +5062,16 @@
       const count = currentSeasonEpisodeCount;
       let started = 0;
       let skipped = 0;
+      const show = currentItem, season = selectedSeason;
       for (let ep = 1; ep <= count; ep++) {
+        if (currentItem !== show || selectedSeason !== season) break;
         const li = document.createElement('div');
         li.className = 'text-[11px] font-bold text-slate-300';
         li.innerText = `حلقة ${ep}… ⏳`;
         list.appendChild(li);
         try {
-          const resolved = await fetchResolve('tv', currentItem.id, selectedSeason, ep);
+          const resolved = await fetchResolve('tv', show.id, season, ep);
+          if (currentItem !== show || selectedSeason !== season) break;
           const qualities = resolved && resolved.ok && resolved.servers && resolved.servers[0]
             ? resolved.servers[0].qualities.filter((x) => x.download)
             : [];
@@ -5136,8 +5097,8 @@
       let resolved = (lastResolved && lastResolved.key === key) ? lastResolved.data : null;
       if (!resolved) {
         resolved = await fetchResolve('tv', currentItem.id, selectedSeason, selectedEpisode);
-        if (resolved && Array.isArray(resolved.servers)) lastResolved = { key, data: resolved };
       }
+      if (activeMediaKey() !== key) return;
       syncDownloadButtonState(resolved);
       const qualities = getDownloadQualities(resolved);
       if (!qualities.length) {
@@ -5152,7 +5113,7 @@
         b.textContent = q.quality;
         b.addEventListener('click', () => {
           picker.classList.add('hidden');
-          downloadSeason(q.quality);
+          if (activeMediaKey() === key) downloadSeason(q.quality);
         });
         row.appendChild(b);
       });
@@ -5185,8 +5146,8 @@
       let resolved = (lastResolved && lastResolved.key === key) ? lastResolved.data : null;
       if (!resolved) {
         resolved = await fetchResolve(type, currentItem.id, s, e);
-        if (resolved && Array.isArray(resolved.servers)) lastResolved = { key, data: resolved };
       }
+      if (activeMediaKey() !== key) return;
       syncDownloadButtonState(resolved);
       const qualities = getDownloadQualities(resolved);
       qRow.innerHTML = '';
@@ -5210,7 +5171,9 @@
         b.type = 'button';
         b.className = 'min-h-[44px] px-3 py-1.5 rounded-md text-xs font-bold border bg-[#232323] border-[#737373] text-neutral-200 hover:border-white transition';
         b.textContent = q.quality;
-        b.addEventListener('click', () => requestBotCode(type, currentItem.id, s, e, q.quality));
+        b.addEventListener('click', () => {
+          if (activeMediaKey() === key) requestBotCode(type, currentItem.id, s, e, q.quality);
+        });
         qRow.appendChild(b);
       });
     }
@@ -5232,6 +5195,7 @@
           showToast('تعذّر إنشاء الكود — جرّب الرابط المباشر');
           return;
         }
+        if (activeMediaKey() !== resolveKey(type, id, s, e)) return;
         codeEl.textContent = data.code;
         window._lastBotCode = data.code;
       } catch (err) {
@@ -5279,6 +5243,9 @@
     btnOpenInBot.addEventListener('click', openBotRequest);
 
     closeModal.addEventListener('click', () => {
+      ++detailsOpenSeq;
+      ++trailerLoadSeq;
+      retirePlayback();
       clearSleepTimer();
       trackProgress(true);
       syncProfileToCloud(false);
@@ -5295,6 +5262,7 @@
       document.getElementById('seasonDownloadProgress').classList.add('hidden');
       document.getElementById('botCodePanel').classList.add('hidden');
       document.getElementById('reportPicker').classList.add('hidden');
+      currentItem = null;
       syncUrlWithModal('clear');
       loadPersonalRecommendations();
       // Refresh the home sections so the continue-watching, history, and
@@ -5703,17 +5671,18 @@
         box.innerHTML = '<p class="text-xs text-[#a3a3a3] font-bold text-center py-4">لم نجد نتائج مطابقة. جرّب تخفيف الفلتر.</p>';
         return;
       }
+      if (item.catalog_only || !(Number(item.id) > 0)) { box.innerHTML = catalogOnlyTile(item); return; }
       const mType = item.media_type === 'tv' || (!item.media_type && item.name) ? 'tv' : 'movie';
       const title = item.title || item.name || '';
       const poster = item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/185x278/181818/a3a3a3?text=No+Poster';
       const yr = (item.release_date || item.first_air_date || '').slice(0, 4);
-      const rt = item.vote_average ? item.vote_average.toFixed(1) : '7.0';
+      const rt = Number(item.vote_average) > 0 ? Number(item.vote_average).toFixed(1) : '';
       box.innerHTML = `
         <div class="flex gap-3 p-3 rounded-lg bg-[#0b0b0f] border border-neutral-800">
           <img src="${poster}" alt="${escHtml(title)}" class="w-20 h-28 object-cover rounded-md shrink-0 bg-neutral-900" />
           <div class="min-w-0 flex-1 space-y-1.5">
             <div class="flex items-center gap-2 text-[11px] font-bold">
-              <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">★ ${rt}</span>
+              ${rt ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">★ ${rt}</span>` : ''}
               ${yr ? `<span class="text-neutral-400">${escHtml(yr)}</span>` : ''}
             </div>
             <h3 class="text-sm sm:text-base font-black text-white truncate">${escHtml(title)}</h3>

@@ -155,7 +155,7 @@ test("Stage 1: resolveServersByTmdb collects both Akwam and Laroza and uses 1h T
     assert.match(res!.servers[0].name, /أكوام|akwam/i);
     assert.match(res!.servers[1].name, /لاروزا|laroza/i);
     assert.equal(
-      puts.find((p) => p.key === "srv13:movie:438631:0:0")?.ttl,
+      puts.find((p) => p.key === "srv14:movie:438631:0:0")?.ttl,
       3600,
       "must keep 1h TTL whenever any collected server carries signed okprimeone links",
     );
@@ -222,10 +222,10 @@ test("Stage 1: /api/resolve exposes direct URL for downet.net and non-IP-bound o
     assert.equal(payload?.u, body.direct);
 
     // Server 0 (Akwam) and Server 1 (non-IP-locked okprimeone) both expose direct; the 4 sandboxed embeds follow, vidzee first.
-    assert.equal(body.servers.length, 4);
+    assert.equal(body.servers.length, 2);
     assert.equal(body.servers[0].qualities[0].direct, "https://s301d5.downet.net/download/123/Dune.1080p.mp4");
     assert.equal(body.servers[1].qualities[0].direct, "https://okprimeone.site/v/02/00029/dune_n/Dune.720p.mp4?e=7200&i=0.0");
-    assert.equal(body.servers[2].name, "vidzee");
+    assert.ok(body.servers.every((s: any) => !s.embed));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -515,7 +515,7 @@ test("Resolve speed & accuracy: omits direct for IP-locked okprimeone, omits emb
     if (url.includes("laroza1.cfd/download.php?vid=eqe3")) {
       await new Promise((r) => setTimeout(r, 120));
       return new Response(
-        '<a href="https://cdn2.okprimeone.site/v/01/eqe3_n/Encore.720p.mp4?e=7200&i=197.1.2.3">720p</a>',
+        '<a href="https://cdn2.okprimeone.site/v/01/eqe3_n/Avengers.Endgame.Extended.720p.mp4?e=7200&i=197.1.2.3">720p</a>',
         { status: 200 },
       );
     }

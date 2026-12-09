@@ -285,41 +285,15 @@ test("built webapp has the hamburger drawer, browse categories and no direct dis
   assert.ok(!FILMATY_WEBAPP_HTML.includes("loadDiscover"), "loadDiscover must be gone");
 });
 
-// The native player must tolerate a slow cold start (verified live:
-// Interstellar 1080p needed well over 15s before readyState 2, then
-// played fine). The videoIframe tag itself carries no sandbox attribute
-// in the HTML (it is set from JS), and the embedwave server is always
-// sandboxed so its popups stay blocked — there is no unsandboxed
-// server anymore (vidlink was removed). The ONE exception is the
-// trailer: the YouTube embed (a trusted Google player) plays without
-// a sandbox, and embedwave re-adds its sandbox on every play.
-test("built webapp gives slow streams 45s and always sandboxes the embed iframe", () => {
-  assert.ok(
-    FILMATY_WEBAPP_HTML.includes("}, 45000);"),
-    "built webapp must arm the no-data timeout at 45s",
-  );
-  const iframeTag = FILMATY_WEBAPP_HTML.match(/<iframe id="videoIframe"[^>]*>/)?.[0] ?? "";
-  assert.ok(iframeTag.length > 0, "built webapp must contain the videoIframe tag");
-  assert.ok(!iframeTag.includes("sandbox"), "the videoIframe tag must not carry a sandbox attribute");
-  for (const s of [
-    "setAttribute('sandbox', EMBEDWAVE_SANDBOX)",
-    "loadEmbedFallback",
-    // The ad-free sandboxed embed (vidzee) client fallback.
-    "player.vidzee.wtf",
-    "allow-popups",
-  ]) {
-    assert.ok(FILMATY_WEBAPP_HTML.includes(s), `built webapp must contain: ${s}`);
-  }
-  // The sandbox may only ever be removed for the YouTube trailer, or
-  // inside the Android app (IN_APP), whose shell blocks popups natively, or
-  // for the labelled "(ads)" servers (server.ads) the user approved for new releases.
-  const inApp = [...FILMATY_WEBAPP_HTML.matchAll(/if \(IN_APP(?: \|\| server\.ads)?\) videoIframe\.removeAttribute\('sandbox'\);/g)];
-  assert.equal(inApp.length, 1, "exactly one app-only sandbox removal");
-  assert.ok(FILMATY_WEBAPP_HTML.includes("const IN_APP = /FilmatyApp\\//.test(navigator.userAgent);"), "IN_APP must be UA-gated");
-  const removals = [...FILMATY_WEBAPP_HTML.replace(/if \(IN_APP(?: \|\| server\.ads)?\) videoIframe\.removeAttribute\('sandbox'\);/g, "").matchAll(/removeAttribute\('sandbox'\)/g)];
-  assert.equal(removals.length, 1, "the sandbox must be removed in exactly one place (the trailer)");
-  const stripped = FILMATY_WEBAPP_HTML.replace(/if \(IN_APP(?: \|\| server\.ads)?\) videoIframe\.removeAttribute\('sandbox'\);/g, "");
-  const around = stripped.slice(Math.max(0, removals[0].index - 400), removals[0].index + 400);
-  assert.ok(around.includes("youtube.com/embed/"), "the single sandbox removal must be the YouTube trailer handler");
-  assert.ok(!FILMATY_WEBAPP_HTML.includes("vidlink"), "no vidlink fallback may remain in the player");
+// The native player keeps its cold-start timeout. Only the intentional
+// YouTube trailer may navigate the player iframe or adjust its sandbox.
+test("built webapp gives slow native streams 45s and permits only the trailer iframe", () => {
+  assert.ok(FILMATY_WEBAPP_HTML.includes("}, 45000);"));
+  assert.match(FILMATY_WEBAPP_HTML, /generation !== playbackGeneration/);
+  assert.match(FILMATY_WEBAPP_HTML, /<iframe id="videoIframe"[^>]*>/);
+  const removals = [...FILMATY_WEBAPP_HTML.matchAll(/removeAttribute\('sandbox'\)/g)];
+  assert.equal(removals.length, 1);
+  const at = removals[0].index!;
+  assert.match(FILMATY_WEBAPP_HTML.slice(at, at + 450), /youtube\.com\/embed\//);
+  assert.doesNotMatch(FILMATY_WEBAPP_HTML, /buildAdServers|loadEmbedFallback|player\.vidzee\.wtf/);
 });

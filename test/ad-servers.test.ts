@@ -1,19 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
-const html = readFileSync(join(process.cwd(), "index.html"), "utf8");
-
-test("ad servers: unsandboxed embeds are appended last, labelled, and never auto-picked", () => {
-  assert.match(html, /function buildAdServers\(type, id, s = 1, e = 1\)/);
-  assert.match(html, /currentServers = currentServers\.concat\(buildAdServers\(/);
-  assert.match(html, /isEmbedServer\(currentServers\[i\]\) && !currentServers\[i\]\.ads/);
-  assert.match(html, /if \(IN_APP \|\| server\.ads\) videoIframe\.removeAttribute\('sandbox'\)/);
-  assert.match(html, /t2\.textContent = '\(ads\)';/);
-  assert.match(html, /vidsrc\.to\/embed\/movie\//);
-});
-
-test("the default sandboxed servers keep their sandbox", () => {
-  assert.match(html, /else videoIframe\.setAttribute\('sandbox', EMBEDWAVE_SANDBOX\)/);
-});
+for (const file of ["index.html", "Tv/index.html"]) {
+  test(file + ": no retired embed builders, popup providers or ad-server fallback", () => {
+    const html = readFileSync(file, "utf8");
+    assert.doesNotMatch(html, /buildAdServers|loadEmbedFallback|player\.vidzee\.wtf|vidsrc\.to\/embed/i);
+    // Movie/episode playback has no iframe navigation. Only the intentional
+    // YouTube trailer is permitted to navigate the player iframe.
+    const assignments = [...html.matchAll(/(?:videoIframe|tvFrame)\.src\s*=\s*([^;]+);/g)].map(m=>m[1]);
+    assert.equal(assignments.length, 1);
+    assert.match(assignments[0], /^\x60https:\/\/www\.youtube\.com\/embed\//);
+    assert.match(html,/function readResolveEnvelope\(/);
+  });
+}

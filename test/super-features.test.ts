@@ -400,7 +400,7 @@ test("index.html and Tv/index.html have zero duplicate IDs, clean JS syntax, and
     "castWrap",
   ]);
   const removeSandboxMatches = webHtml.match(/removeAttribute\(['"]sandbox['"]\)/g) || [];
-  assert.equal(removeSandboxMatches.length, 2, "hover preview must never remove sandbox");
+  assert.equal(removeSandboxMatches.length, 1, "only the YouTube trailer may remove the player sandbox");
 
   const tvHtml = checkFile("Tv/index.html", [
     "tvAvatarPicker",

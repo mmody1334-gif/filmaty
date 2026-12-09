@@ -444,7 +444,7 @@ function installAugmentMock(akwamHtml: string) {
 
 test("provider augmentation finds WandaVision for q=vision (TMDB never returns it)", async () => {
   const restore = installAugmentMock(`
-    <div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/85271/wandavision">WandaVision</a></h3></div>
+    <div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/series/85271/wandavision">WandaVision</a></h3><span class="badge badge-pill badge-secondary">2021</span></div>
   `);
   const { env } = mockEnv();
   try {
@@ -463,7 +463,7 @@ test("provider augmentation finds WandaVision for q=vision (TMDB never returns i
 
 test("provider augmentation finds واندافيجن for q=ڤيجن (TMDB returns nothing)", async () => {
   const restore = installAugmentMock(`
-    <div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/85271/wandavision">واندافيجن</a></h3></div>
+    <div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/series/85271/wandavision">واندافيجن</a></h3><span class="badge badge-pill badge-secondary">2021</span></div>
   `);
   const { env } = mockEnv();
   try {
@@ -479,37 +479,76 @@ test("provider augmentation finds واندافيجن for q=ڤيجن (TMDB return
   }
 });
 
-test("TMDB empty falls back to provider search (provider-only entries)", async () => {
+test("unindexed query returns no synthetic playable film", async () => {
   const restore = installMock();
   const { env } = mockEnv();
   try {
-    const { results, source } = await searchTitles(env, "nothing");
+    const { results, source } = await searchTitles(env, "nonexistent zebratable");
     assert.equal(source, "providers");
-    assert.ok(results.length >= 1);
-    const first = results[0];
-    assert.equal(first.id, null);
-    assert.equal(first.title, "nothing");
-    assert.ok(first.providerUrl, "provider-only entry must carry a URL to open");
-    assert.ok(first.provider, "provider-only entry must name its provider");
+    assert.deepEqual(results, []);
   } finally {
     restore();
   }
 });
 
-test("provider fallback attaches a TMDB id when the title matches", async () => {
-  const restore = installMock();
+function indexedFilm(query: string, year?: number) {
+  return `<div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/777/fixture">${query}</a></h3>${year ? `<span class="badge badge-pill badge-secondary">${year}</span>` : ""}</div>`;
+}
+
+// The original query includes a media label and returns no TMDB rows. An
+// actual provider listing supplies the work's title and optional year.
+async function providerFixture(hits: any[], year?: number) {
+  const original = globalThis.fetch;
   const { env } = mockEnv();
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "api.themoviedb.org")
+      return jsonResponse({ results: url.searchParams.get("query") === "Glass Harbor" ? hits : [] });
+    return new Response(url.hostname === "akwam.ss" ? indexedFilm("Glass Harbor", year) : "");
+  };
   try {
-    // Direct TMDB search for "Interstellar فيلم" returns nothing; the
-    // provider candidate title is "Interstellar", which TMDB does know.
-    const { results, source } = await searchTitles(env, "Interstellar فيلم");
-    assert.equal(source, "providers");
-    assert.ok(results.length >= 1);
-    assert.equal(results[0].id, 157336);
-    assert.equal(results[0].media_type, "movie");
+    return await searchTitles(env, "Glass Harbor فيلم");
   } finally {
-    restore();
+    globalThis.fetch = original;
   }
+}
+const sameNameSeries = { id: 10, media_type: "tv", name: "Glass Harbor", first_air_date: "2003-03-02" };
+const wrongYear = { id: 11, media_type: "movie", title: "Glass Harbor", release_date: "1990-02-01" };
+const correctMovie = { id: 12, media_type: "movie", title: "Glass Harbor", release_date: "2024-04-03" };
+
+test("provider metadata attaches only the correct type, year and unambiguous title", async () => {
+  const { results, source } = await providerFixture([sameNameSeries, wrongYear, correctMovie], 2024);
+  assert.equal(source, "providers");
+  assert.deepEqual(results.map(r => [r.id, r.media_type]), [[12, "movie"]]);
+});
+
+test("conflicting, missing or ambiguous catalogue evidence is informational, not a playable ID", async () => {
+  for (const [hits, year] of [
+    [[sameNameSeries, wrongYear], 2024],
+    [[correctMovie, { ...correctMovie, id: 13 }], 2024],
+    [[correctMovie], undefined],
+  ] as const) {
+    const { results } = await providerFixture([...hits], year);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].id, null);
+    assert.equal(results[0].catalog_only, true);
+    assert.equal(results[0].title, "Glass Harbor");
+    assert.equal(results[0].providerUrl, "https://akwam.ss/movie/777/fixture");
+  }
+});
+
+test("total search upstream failure differs from an authoritative empty collection", async () => {
+  const original = globalThis.fetch;
+  const { env } = mockEnv();
+  globalThis.fetch = async () => jsonResponse({ error: "fixture unavailable" }, 503);
+  try {
+    const result = await searchTitles(env, "nonexistent zebratable");
+    assert.equal(result.unavailable, true);
+    assert.deepEqual(result.results, []);
+    const response = await worker.fetch(new Request(`${BASE}/api/search?q=nonexistent%20zebratable`), env, {} as any);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {ok:false, error:"upstream_unavailable"});
+  } finally { globalThis.fetch = original; }
 });
 
 test("GET /api/search returns merged TMDB results", async () => {
@@ -532,7 +571,7 @@ test("GET /api/search returns merged TMDB results", async () => {
   }
 });
 
-test("GET /api/search returns provider fallback when TMDB is empty", async () => {
+test("GET /api/search returns empty when neither catalogue has a match", async () => {
   const restore = installMock();
   const { env } = mockEnv();
   try {
@@ -545,8 +584,7 @@ test("GET /api/search returns provider fallback when TMDB is empty", async () =>
     const body = (await res.json()) as any;
     assert.equal(body.ok, true);
     assert.equal(body.source, "providers");
-    assert.equal(body.results[0].id, null);
-    assert.ok(body.results[0].providerUrl);
+    assert.deepEqual(body.results, []);
   } finally {
     restore();
   }
@@ -639,14 +677,13 @@ test("normalized-only miss: raw ة query still finds the exact-ة title (حدو�
   }
 });
 
-test("same title + same year + same type collapses TMDB duplicate entries (حدوته مُرة)", async () => {
+test("same title/year/type does not hide a different TMDB id (حدوته مُرة)", async () => {
   const restore = installMock();
   const { env } = mockEnv();
   try {
     const { results } = await searchTitles(env, "حدوتة");
     const morra = results.filter((r) => r.id === 89117 || r.id === 89404);
-    assert.equal(morra.length, 1, `expected one حدوته مرة card, got ${morra.length}`);
-    assert.equal(morra[0].id, 89117, "keeps the more complete entry");
+    assert.deepEqual(morra.map(r => r.id).sort(), [89117, 89404]);
   } finally {
     restore();
   }

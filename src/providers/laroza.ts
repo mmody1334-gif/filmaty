@@ -1,3 +1,4 @@
+import type { SearchOptions } from "./types.ts";
 import { cleanTitle, computeSimilarity, isRelevant, parseQuality, parseSeasonEpisode, parseYear, isDubbed } from "../engine/normalize.ts";
 import type { Candidate, Episode, MediaDetails, MediaKind, Provider, ResolvedStream, SeasonGroup, SourceLink } from "./types.ts";
 
@@ -22,7 +23,7 @@ export class LarozaProvider implements Provider {
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   };
 
-  async search(query: string, kind?: MediaKind): Promise<Candidate[]> {
+  async search(query: string, kind?: MediaKind, opts?: SearchOptions): Promise<Candidate[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
     const searchUrl = `${this.currentBase}/search.php?keywords=${encodeURIComponent(trimmed)}`;
@@ -31,7 +32,10 @@ export class LarozaProvider implements Provider {
         headers: this.headers,
         signal: AbortSignal.timeout(12000),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        if (res.status !== 404 && res.status !== 410) opts?.onUnavailable?.();
+        return [];
+      }
       const html = await res.text();
 
       const candidates: Candidate[] = [];
@@ -84,18 +88,25 @@ export class LarozaProvider implements Provider {
 
       return candidates.sort((a, b) => (b.similarity || 0) - (a.similarity || 0));
     } catch (err) {
+      opts?.onUnavailable?.();
       console.error("Laroza search error:", err);
       return [];
     }
   }
 
-  async getDetails(candidate: Candidate): Promise<MediaDetails> {
+  async getDetails(candidate: Candidate, onUnavailable?: () => void): Promise<MediaDetails> {
     try {
       const res = await fetch(candidate.url, {
         headers: this.headers,
         signal: AbortSignal.timeout(12000),
       });
+      if (!res.ok) {
+        if (res.status !== 404 && res.status !== 410) onUnavailable?.();
+        return { candidate, title: candidate.title, kind: candidate.kind, seasons: [], sources: [] };
+      }
       const html = await res.text();
+      const pageTitle = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) ?? html.match(/<title[^>]*>([\s\S]*?)<\/title>/i))?.[1]
+        ?.replace(/<[^>]+>/g, " ").split(/\s+\|\s+/)[0].trim();
 
       const seasons: SeasonGroup[] = [];
       const sources: SourceLink[] = [];
@@ -156,7 +167,7 @@ export class LarozaProvider implements Provider {
 
       return {
         candidate,
-        title: candidate.title,
+        title: pageTitle || candidate.title,
         year: candidate.year,
         kind: candidate.kind,
         poster: candidate.poster,
@@ -164,6 +175,7 @@ export class LarozaProvider implements Provider {
         sources,
       };
     } catch (err) {
+      onUnavailable?.();
       console.error("Laroza getDetails error:", err);
       return {
         candidate,

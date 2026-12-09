@@ -8,10 +8,10 @@
 import type { Env } from "../env.ts";
 import { attachEnTitles } from "./en-titles.ts";
 import { parseList } from "../env.ts";
-import { cleanTitle, normalizeArabic, normalizeArabicQuery } from "./normalize.ts";
+import { normalizeArabic, normalizeArabicQuery } from "./normalize.ts";
 import { searchAllProviders } from "../providers/index.ts";
 import type { Candidate } from "../providers/types.ts";
-import { titlesMatch } from "./resolve.ts";
+import { fetchCatalogPage } from "./catalog-page.ts";
 import { POPULAR_TITLES } from "../data/popular-titles.ts";
 import { browseTitles } from "./browse.ts";
 // NOTE: browse.ts imports TMDB_BASE/tmdbApiKey from this file, so this
@@ -91,7 +91,7 @@ async function searchBrand(
   env: Env,
   brand: Brand,
   normalizedQuery: string,
-): Promise<SearchResultItem[]> {
+): Promise<SearchOutcome> {
   const scope = brand.collection
     ? { collection: brand.collection }
     : { companies: brand.companies! };
@@ -108,10 +108,11 @@ async function searchBrand(
     tvs.results.slice(0, 10),
   ]).sort(byPopularity);
   const seen = new Set(brandPool.map((r) => `${r.media_type}:${r.id}`));
-  const titleMatches = attachEnTitles(mergeTmdbResults([ar, en, searchPopularIndex(normalizedQuery)]), en).filter(
+  const titleMatches = attachEnTitles(mergeTmdbResults([ar ?? [], en ?? [], searchPopularIndex(normalizedQuery)]), en ?? []).filter(
     (r) => r.id !== null && !seen.has(`${r.media_type}:${r.id}`),
   );
-  return [...brandPool, ...rerankResults(titleMatches, normalizedQuery)].slice(0, 20);
+  const results = [...brandPool, ...rerankResults(titleMatches, normalizedQuery)].slice(0, 20);
+  return { results, source: "tmdb", ...(!results.length && (movies.unavailable || tvs.unavailable || !ar || !en) ? { unavailable: true as const } : {}) };
 }
 
 export const TMDB_BASE = "https://api.themoviedb.org/3";
@@ -140,27 +141,23 @@ export interface SearchResultItem {
   // Provider-only entries (no TMDB match): full poster URL + provider link.
   poster?: string;
   provider?: string;
-  providerUrl?: string;
+  providerUrl?: string; // Catalogue provenance, never a resolved stream.
+  catalog_only?: true;
 }
 
 export interface SearchOutcome {
   results: SearchResultItem[];
   source: "tmdb" | "providers";
+  unavailable?: true;
 }
 
-async function tmdbSearch(env: Env, query: string, language: string): Promise<any[]> {
-  const key = tmdbApiKey(env);
-  try {
-    const res = await fetch(
-      `${TMDB_BASE}/search/multi?api_key=${encodeURIComponent(key)}&query=${encodeURIComponent(query)}&language=${language}&include_adult=false`,
-      { signal: AbortSignal.timeout(10000) },
-    );
-    if (!res.ok) return [];
-    const data = (await res.json().catch(() => null)) as any;
-    return Array.isArray(data?.results) ? data.results : [];
-  } catch {
-    return [];
-  }
+async function tmdbSearch(env: Env, query: string, language: string): Promise<any[] | null> {
+  const u = new URL(`${TMDB_BASE}/search/multi`);
+  u.searchParams.set("api_key", tmdbApiKey(env));
+  u.searchParams.set("query", query);
+  u.searchParams.set("language", language);
+  u.searchParams.set("include_adult", "false");
+  return (await fetchCatalogPage(u.toString()))?.results ?? null;
 }
 
 // Local bilingual index of famous titles (src/data/popular-titles.ts,
@@ -213,8 +210,8 @@ function mergeTmdbResults(lists: any[][]): SearchResultItem[] {
     (x.overview ? 2 : 0) + (x.poster_path ? 1 : 0) + Math.min((x.popularity || 0) / 100, 1);
   for (const list of lists) {
     for (const item of list) {
-      if (item.media_type !== "movie" && item.media_type !== "tv") continue;
-      if (!item.id) continue;
+      if (item?.media_type !== "movie" && item?.media_type !== "tv") continue;
+      if (!Number.isSafeInteger(item.id) || item.id <= 0) continue;
       const key = `${item.media_type}:${item.id}`;
       const existing = byKey.get(key);
       if (!existing || score(item) > score(existing)) byKey.set(key, item);
@@ -223,39 +220,57 @@ function mergeTmdbResults(lists: any[][]): SearchResultItem[] {
   return [...byKey.values()];
 }
 
-// TMDB sometimes holds two entries for the same work — "حدوته مُرة"
-// exists twice (tv 89117 and 89404, same year), rendering as two
-// identical cards in the app. Collapse entries with the same media
-// type, same normalized title and same year, keeping the more complete
-// one. The year stays in the key so remakes that share a title
-// (Resident Evil 2002 vs new, The Office UK vs US) never merge.
-function dedupeSameTitle(items: SearchResultItem[]): SearchResultItem[] {
-  const score = (x: SearchResultItem) =>
-    (x.overview ? 2 : 0) +
-    (x.poster_path || x.poster ? 1 : 0) +
-    Math.min((x.popularity || 0) / 100, 1);
-  const byKey = new Map<string, SearchResultItem>();
-  let anon = 0;
-  for (const item of items) {
-    const title = normalizeArabic(
-      item.title || item.name || item.original_title || item.original_name || "",
-    );
-    const year = (item.release_date || item.first_air_date || "").slice(0, 4);
-    const key = title
-      ? `${item.media_type}:${title}:${year}`
-      : `raw:${item.media_type}:${item.id ?? item.providerUrl ?? anon++}`;
-    const existing = byKey.get(key);
-    if (!existing || score(item) > score(existing)) byKey.set(key, item);
-  }
-  return [...byKey.values()];
+// Same title + release year is not an identity. Two works with the same
+// localized title and year retain their separate (type,id) keys. Provider
+// hits join only when we can pin the catalogue identity, never by array order.
+function identityTitle(text: string): string {
+  return normalizeArabic(String(text || "")).normalize("NFKC")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-// Shared provider-candidate processing: attach a TMDB id to every
-// candidate whose title exactly matches a TMDB title. The attach is what
-// keeps junk out — a candidate that does not match a real TMDB title
-// comes back as a provider-only entry (id null + provider link) instead.
-// Returns both the attached items and the provider-only entries, in
-// pool order, plus the attached-only subset for the augmentation path.
+function providerWorkTitle(c: Candidate): string {
+  // Some TV indexes append this explicit season label even for season one.
+  // Remove only the labelled suffix; never strip a movie part or subtitle.
+  return c.kind === "series"
+    ? c.title.replace(/\s*\(\s*(?:الموسم|موسم|season)\s+[0-9٠-٩۰-۹]+\s*\)\s*$/iu, "").trim()
+    : c.title;
+}
+
+function indexedCandidateId(c: Candidate): number | null {
+  // This adapter indexes actual TMDB records and encodes their typed ids.
+  // Other providers' numeric IDs belong to completely different catalogues.
+  const id = c.site === "netflix_global" && c.id.match(/^netflix:(movie|series):([1-9]\d*)$/);
+  if (!id || id[1] !== c.kind || !Number.isSafeInteger(Number(id[2]))) return null;
+  return Number(id[2]);
+}
+
+function findCatalogIdentity(c: Candidate, hits: any[]): SearchResultItem | undefined {
+  const mediaType = c.kind === "series" ? "tv" : "movie";
+  const typed = mergeTmdbResults([hits]).filter((h) => h.media_type === mediaType);
+  const knownId = indexedCandidateId(c);
+  if (knownId !== null) {
+    const matching = typed.find((h) => h.id === knownId);
+    if (matching) return matching;
+    return {
+      id: knownId, media_type: mediaType,
+      [mediaType === "movie" ? "title" : "name"]: c.title,
+      [mediaType === "movie" ? "release_date" : "first_air_date"]: c.year ? String(c.year) : undefined,
+      poster: c.poster,
+    };
+  }
+  // Missing year or conflicting evidence: keep the observed provider row as
+  // metadata, but don't choose a playable title on a best-effort name match.
+  if (!c.year) return;
+  const title = identityTitle(providerWorkTitle(c));
+  if (!title) return;
+  const exact = typed.filter((h) => {
+    const date = (mediaType === "movie" ? h.release_date : h.first_air_date) || "";
+    return String(c.year) === date.slice(0, 4) &&
+      [h.title, h.name, h.original_name, h.original_title].some((s) => s && identityTitle(s) === title);
+  });
+  return exact.length === 1 ? exact[0] : undefined;
+}
+
 interface AttachedCandidates {
   items: SearchResultItem[];
   attached: SearchResultItem[];
@@ -269,12 +284,10 @@ async function attachProviderCandidates(
   const attached: SearchResultItem[] = [];
   const seen = new Set<string>();
   for (const c of pool.slice(0, 5)) {
-    const hits = await tmdbSearch(env, c.title, "en-US");
-    const match = hits.find(
-      (h) =>
-        (h.media_type === "movie" || h.media_type === "tv") &&
-        titlesMatch(h.title || h.name || "", c.title),
-    );
+    // Pure embed templates echo the input; they are not catalogue evidence.
+    if (c.site === "embed") continue;
+    const hits = await tmdbSearch(env, providerWorkTitle(c), "en-US");
+    const match = findCatalogIdentity(c, hits ?? []);
     if (match) {
       const key = `${match.media_type}:${match.id}`;
       if (seen.has(key)) continue;
@@ -291,7 +304,8 @@ async function attachProviderCandidates(
       media_type: c.kind === "series" ? "tv" : "movie",
       title: c.title,
       name: c.title,
-      release_date: c.year ? `${c.year}-01-01` : undefined,
+      [c.kind === "series" ? "first_air_date" : "release_date"]: c.year ? String(c.year) : undefined,
+      catalog_only: true,
       poster: c.poster || undefined,
       provider: c.siteLabel || c.site,
       providerUrl: c.url,
@@ -300,22 +314,17 @@ async function attachProviderCandidates(
   return { items, attached };
 }
 
-// Provider fallback: search the providers directly and attach a TMDB id
-// when the candidate title matches a TMDB search (bounded: top 5).
-// Only candidates that strictly match the query are shown: provider
-// search is loose (a substring match), so without this an Arabic query
-// TMDB does not know (e.g. "المئة" — TMDB itself returns 0 hits for it)
-// came back with junk like "ابو العروسة الجزء الثانى المئة". If nothing
-// matches strictly, keep the loose top results rather than returning
-// nothing at all.
+// Return indexed provider hits for the requested title, not a loose
+// suggestion as a substitute for a missing film.
 async function providerFallback(env: Env, query: string): Promise<SearchResultItem[]> {
-  const disabled = parseList(env.PROVIDERS_DISABLED);
-  const candidates = await searchAllProviders(query, undefined, disabled);
-  const cleanQ = cleanTitle(query) || query;
-  const strict = candidates.filter(
-    (c) => titlesMatch(c.title, cleanQ) || titlesMatch(c.title, query),
-  );
-  const pool = strict.length > 0 ? strict : candidates;
+  const disabled = [...parseList(env.PROVIDERS_DISABLED), "embed"];
+  const movie = /^(?:فيلم|movie)\s|\s(?:فيلم|movie)$/iu.test(query.trim());
+  const tv = /^(?:مسلسل|series)\s|\s(?:مسلسل|series)$/iu.test(query.trim());
+  const kind = movie === tv ? undefined : movie ? "movie" : "series";
+  const candidates = await searchAllProviders(query, kind, disabled);
+  const typedQuery = query.trim().replace(/^(?:فيلم|مسلسل|movie|series)\s+|\s+(?:فيلم|مسلسل|movie|series)$/giu, "");
+  const names = new Set([identityTitle(query), identityTitle(typedQuery)].filter(Boolean));
+  const pool = candidates.filter((c) => names.has(identityTitle(providerWorkTitle(c))));
   const { items } = await attachProviderCandidates(env, pool);
   return items;
 }
@@ -328,7 +337,7 @@ async function providerFallback(env: Env, query: string): Promise<SearchResultIt
 // (normalized) title contains the query, and return only the ones that
 // attach to a real TMDB title.
 async function providerAugment(env: Env, normalizedQuery: string): Promise<SearchResultItem[]> {
-  const disabled = parseList(env.PROVIDERS_DISABLED);
+  const disabled = [...parseList(env.PROVIDERS_DISABLED), "embed"];
   const candidates = await searchAllProviders(normalizedQuery, undefined, disabled);
   const pool = candidates.filter((c) =>
     normalizeArabicQuery(c.title).includes(normalizedQuery),
@@ -395,7 +404,7 @@ export async function searchTitles(
   // must not come back as "titles containing the word Marvel".
   const brand = matchBrand(query);
   if (brand) {
-    return { results: await searchBrand(env, brand, normalizedQuery), source: "tmdb" };
+    return searchBrand(env, brand, normalizedQuery);
   }
   // Single-token queries also get provider augmentation in parallel:
   // TMDB's word index handles multi-word queries, but a lone partial
@@ -419,10 +428,11 @@ export async function searchTitles(
     singleToken && opts?.augment !== false ? providerAugment(env, normalizedQuery) : Promise.resolve([]),
   ]);
   const merged = attachEnTitles(
-    dedupeSameTitle(mergeTmdbResults([ar, en, arRaw, enRaw, augmented, searchPopularIndex(query)])),
-    en,
+    mergeTmdbResults([ar ?? [], en ?? [], arRaw ?? [], enRaw ?? [], augmented, searchPopularIndex(query)]),
+    [...(en ?? []), ...(enRaw ?? [])],
   );
   if (merged.length > 0) return { results: rerankResults(merged, normalizedQuery), source: "tmdb" };
   const fallback = await providerFallback(env, query);
-  return { results: fallback, source: "providers" };
+  const incomplete = !ar || !en || (rawDiffers && (!arRaw || !enRaw));
+  return { results: fallback, source: "providers", ...(!fallback.length && incomplete ? { unavailable: true as const } : {}) };
 }

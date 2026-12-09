@@ -7,6 +7,7 @@ import type { Env } from "../env.ts";
 import { TMDB_BASE, tmdbApiKey } from "./search.ts";
 import { attachEnTitles } from "./en-titles.ts";
 import { edgeGet, edgePut } from "./edge-cache.ts";
+import { fetchCatalogPage } from "./catalog-page.ts";
 
 export const BROWSE_LANGS = ["ar", "en", "hi", "tr", "ko", "es", "fr", "ja"] as const;
 export type BrowseLang = (typeof BROWSE_LANGS)[number];
@@ -87,6 +88,7 @@ export interface BrowseParams {
 export interface BrowseOutcome {
   results: any[];
   total_pages: number;
+  unavailable?: true;
 }
 
 const BROWSE_CACHE_TTL = 10 * 60; // 10 minutes
@@ -179,35 +181,43 @@ export async function browseTitles(env: Env, p: BrowseParams): Promise<BrowseOut
     const cached = await edgeGet(key, env.CACHE);
     if (cached) {
       const parsed = JSON.parse(cached) as BrowseOutcome;
-      if (parsed && Array.isArray(parsed.results)) return parsed;
+      // Older versions cached [] even after transport failures. Never let
+      // an unverified legacy empty block a retry after recovery.
+      if (parsed && Array.isArray(parsed.results) && parsed.results.length > 0) return parsed;
     }
   } catch {
     /* fall through to a live fetch */
   }
 
-  let results: any[] = [];
-  let totalPages = 0;
-  try {
-    const [res, enRes] = await Promise.all([
-      fetch(browseUrl(env, p), { signal: AbortSignal.timeout(10000) }),
-      fetch(browseUrl(env, p, "en-US"), { signal: AbortSignal.timeout(10000) }).catch(() => null),
-    ]);
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as any;
-      const enData = enRes && enRes.ok ? ((await enRes.json().catch(() => null)) as any) : null;
-      results = (data?.results || []).map((r: any) => ({ ...r, media_type: p.type }));
-      results = attachEnTitles(results, enData?.results || [], p.type);
-      totalPages = Number(data?.total_pages) || 0;
-    }
-  } catch {
-    /* empty result on network failure */
+  const [ar, en] = await Promise.all([
+    fetchCatalogPage(browseUrl(env, p)),
+    fetchCatalogPage(browseUrl(env, p, "en-US")),
+  ]);
+  // Both queries are the same page/scope in different display languages.
+  // Prefer the Arabic representation but do not discard English-only IDs.
+  const seen = new Set<number>();
+  const rows = [...(ar?.results ?? []), ...(en?.results ?? [])]
+    .filter((r) => {
+      if (!Number.isSafeInteger(r?.id) || r.id <= 0 || seen.has(r.id)) return false;
+      seen.add(r.id);
+      return true;
+    })
+    .map((r) => ({ ...r, media_type: p.type }));
+  if (!rows.length && (!ar || !en)) {
+    return { results: [], total_pages: 0, unavailable: true };
   }
-
-  const outcome: BrowseOutcome = { results, total_pages: totalPages };
-  try {
-    await edgePut(key, JSON.stringify(outcome), BROWSE_CACHE_TTL, env.CACHE);
-  } catch {
-    /* ignore */
+  const outcome: BrowseOutcome = {
+    results: attachEnTitles(rows, en?.results ?? [], p.type),
+    total_pages: Math.max(ar?.total_pages ?? 0, en?.total_pages ?? 0),
+  };
+  // An outage of either language may conceal content or translations.
+  // Serve remaining records now, but let the next request recover.
+  if (ar && en && outcome.results.length > 0) {
+    try {
+      await edgePut(key, JSON.stringify(outcome), BROWSE_CACHE_TTL, env.CACHE);
+    } catch {
+      /* ignore */
+    }
   }
   return outcome;
 }

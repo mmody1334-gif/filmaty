@@ -64,7 +64,15 @@ function installFetchMock() {
     if (url.includes("api.themoviedb.org")) {
       return jsonResponse({ results: [] });
     }
-    if (url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
+    // Resolution must follow a real, matched provider entry. A generated
+    // title-only embed is not evidence of inventory or identity.
+    if (url.includes("akwam.ss/search")) {
+      return new Response('<div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/777/interstellar">Interstellar (2014)</a></h3></div>');
+    }
+    if (url.includes("akwam.ss/movie/777")) {
+      return new Response('<h1 class="entry-title">Interstellar</h1><a href="https://akwam.ss/watch/555/777/interstellar">1080p</a>');
+    }
+    if (url.includes("akwam.ss/watch/555") || url.includes("vidsrc.to") || url.includes("vidsrc.me") || url.includes("streamwish.to")) {
       return new Response(
         '<html><body><video><source src="https://s204d1.downet.net/download/123/Interstellar.720p.mp4"></video></body></html>',
         { status: 200, headers: { "Content-Type": "text/html" } },
@@ -143,17 +151,17 @@ test("resolves Interstellar to a signed stream + download link", async () => {
     assert.equal(payload!.k, "mp4");
     assert.equal(payload!.n, "Interstellar");
 
-    // Success is cached for 1h under srv13:<type>:<id>:<s>:<e> —
+    // Success is cached for 1h under srv14:<type>:<id>:<s>:<e> —
     // Akwam's downet links carry a fixed expiry timestamp in the path,
     // so they are time-bound like Laroza's okprimeone links: a 6h cache
     // kept serving a stale link and the player spun forever (Interstellar
     // loaded ~15 min and never opened on 2026-11-19). 1h is comfortably
     // below every link life and below the 3h /stream token life.
-    const cached = map.get("srv13:movie:157336:0:0");
+    const cached = map.get("srv14:movie:157336:0:0");
     assert.ok(cached, "expected cached resolve result");
     assert.equal(JSON.parse(cached!).ok, true);
     assert.equal(
-      puts.find((p) => p.key === "srv13:movie:157336:0:0")?.ttl,
+      puts.find((p) => p.key === "srv14:movie:157336:0:0")?.ttl,
       1 * 3600,
       "Akwam resolves cache for 1h",
     );
@@ -228,7 +236,7 @@ test("resolveCacheTtl: 1h for time-bound provider links, 6h otherwise", () => {
   );
 });
 
-test("pre-fix srv9: entries are never reused (key bumped to srv13:)", async () => {
+test("pre-fix srv9: entries are never reused (key bumped to srv14:)", async () => {
   const restore = installFetchMock();
   const { env, map, puts } = mockEnv();
   try {
@@ -251,11 +259,11 @@ test("pre-fix srv9: entries are never reused (key bumped to srv13:)", async () =
     assert.equal(res.status, 200);
     const body = (await res.json()) as any;
     assert.equal(body.title, "Interstellar", "stale srv9 entry must be ignored");
-    assert.ok(map.get("srv13:movie:157336:0:0"), "fresh resolve must cache under srv13:");
+    assert.ok(map.get("srv14:movie:157336:0:0"), "fresh resolve must cache under srv14:");
     assert.equal(
-      puts.find((p) => p.key === "srv13:movie:157336:0:0")?.ttl,
+      puts.find((p) => p.key === "srv14:movie:157336:0:0")?.ttl,
       1 * 3600,
-      "fresh Akwam resolve caches for 1h under srv13:",
+      "fresh Akwam resolve caches for 1h under srv14:",
     );
   } finally {
     restore();
@@ -270,7 +278,7 @@ test("unknown TMDB id returns {ok:false} with 404 (not 500)", async () => {
     assert.equal(res.status, 404);
     assert.equal((await res.json() as any).ok, false);
     // Failures are cached too (30 min) so the lookup is not repeated.
-    const cached = map.get("srv13:movie:999999999:0:0");
+    const cached = map.get("srv14:movie:999999999:0:0");
     assert.ok(cached, "expected cached failure");
     assert.equal(JSON.parse(cached!).ok, false);
   } finally {

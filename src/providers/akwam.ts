@@ -1,3 +1,4 @@
+import type { SearchOptions } from "./types.ts";
 import { cleanTitle, computeSimilarity, isRelevant, parseQuality, parseSeasonEpisode, parseYear, isDubbed } from "../engine/normalize.ts";
 import type { Candidate, Episode, MediaDetails, MediaKind, Provider, ResolvedStream, SeasonGroup, SourceLink } from "./types.ts";
 
@@ -156,7 +157,7 @@ export class AkwamProvider implements Provider {
   label = "أكوام (سيرفرات فائقة السرعة)";
   kinds: MediaKind[] = ["movie", "series"];
 
-  async search(query: string, kind?: MediaKind, opts?: { pages?: number }): Promise<Candidate[]> {
+  async search(query: string, kind?: MediaKind, opts?: SearchOptions): Promise<Candidate[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
 
@@ -189,10 +190,14 @@ export class AkwamProvider implements Provider {
                 headers: akwamHeaders(),
                 signal: AbortSignal.timeout(6000),
               });
-              if (!res.ok) return [];
+              if (!res.ok) {
+                if (res.status !== 404 && res.status !== 410) opts?.onUnavailable?.();
+                return [];
+              }
               const html = await res.text();
               return this.parseSearchResults(html, kind, q);
             } catch {
+              opts?.onUnavailable?.();
               return [];
             }
           })(),
@@ -311,17 +316,21 @@ export class AkwamProvider implements Provider {
     return results;
   }
 
-  async getDetails(candidate: Candidate): Promise<MediaDetails> {
+  async getDetails(candidate: Candidate, onUnavailable?: () => void): Promise<MediaDetails> {
     try {
       const res = await fetch(candidate.url, {
         headers: akwamHeaders(),
         signal: AbortSignal.timeout(12000),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        if (res.status !== 404 && res.status !== 410) onUnavailable?.();
+        return { candidate, title: candidate.title, kind: candidate.kind, seasons: [], sources: [] };
+      }
       const html = await res.text();
 
       return this.parseDetails(html, candidate);
     } catch (err: any) {
+      onUnavailable?.();
       console.error("Akwam getDetails error:", err);
       return {
         candidate,

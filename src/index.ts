@@ -1,9 +1,6 @@
 import type { Env } from "./env.ts";
 import { handleStreamProxy } from "./engine/proxy.ts";
 import {
-  buildEmbedServers,
-  embedwaveUrl,
-  isUnreliableTmdbEmbed,
   qualityMatches,
   resolveServersByTmdb,
 } from "./engine/resolve.ts";
@@ -396,7 +393,7 @@ async function handleApiBrowse(request: Request, env: Env, url: URL): Promise<Re
   if (!(await checkResolveRateLimit(env, ip, "browse", 300))) {
     return jsonResponse({ ok: false, error: "rate_limited" }, 429);
   }
-  const { results, total_pages } = await browseTitles(env, {
+  const { results, total_pages, unavailable } = await browseTitles(env, {
     type,
     lang,
     origin,
@@ -408,6 +405,7 @@ async function handleApiBrowse(request: Request, env: Env, url: URL): Promise<Re
     minRating,
     maxRuntime,
   });
+  if (unavailable) return jsonResponse({ ok: false, error: "upstream_unavailable" }, 503);
   return new Response(JSON.stringify({ ok: true, results, total_pages }), {
     status: 200,
     headers: {
@@ -456,7 +454,8 @@ async function handleApiSearch(request: Request, env: Env, url: URL): Promise<Re
   if (!(await checkResolveRateLimit(env, ip, "search"))) {
     return jsonResponse({ ok: false, error: "rate_limited" }, 429);
   }
-  const { results, source } = await searchTitles(env, q);
+  const { results, source, unavailable } = await searchTitles(env, q);
+  if (unavailable) return jsonResponse({ ok: false, error: "upstream_unavailable" }, 503);
   return jsonResponse({ ok: true, results, source }, 200);
 }
 
@@ -489,7 +488,9 @@ async function handleApiBotCode(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ ok: false, error: "rate_limited" }, 429);
   }
 
-  const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum);
+  const attempt = { transient: false };
+  const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum, attempt);
+  if (!resolved && attempt.transient) return jsonResponse({ ok:false, error:"upstream_unavailable" }, 503);
   if (!resolved || resolved.servers.length === 0) {
     return jsonResponse({ ok: false, error: "not_found" }, 404);
   }
@@ -700,38 +701,37 @@ async function handleApiResolve(
   const id = idRaw ? Number(idRaw) : Number.NaN;
 
   if (type !== "movie" && type !== "tv") {
-    return jsonResponse({ ok: false, error: "invalid type" }, 400);
+    return jsonResponse({ resolveVersion: 2, ok: false, error: "invalid type", servers: [] }, 400);
   }
   if (!idRaw || !Number.isInteger(id) || id <= 0) {
-    return jsonResponse({ ok: false, error: "invalid id" }, 400);
-  }
-
-  const ip = request.headers.get("cf-connecting-ip") || "unknown";
-  if (!(await checkResolveRateLimit(env, ip))) {
-    return jsonResponse({ ok: false, error: "rate_limited" }, 429);
+    return jsonResponse({ resolveVersion: 2, ok: false, error: "invalid id", servers: [] }, 400);
   }
 
   const sRaw = url.searchParams.get("s");
   const eRaw = url.searchParams.get("e");
   const season = sRaw ? Number(sRaw) : undefined;
   const episode = eRaw ? Number(eRaw) : undefined;
-  const seasonNum =
+  const parsedSeason =
     season !== undefined && Number.isInteger(season) && season > 0 ? season : undefined;
-  const episodeNum =
+  const parsedEpisode =
     episode !== undefined && Number.isInteger(episode) && episode > 0 ? episode : undefined;
 
-  const publicBase = env.PUBLIC_BASE || url.origin;
-  // Ad-free embed fallback (VidZee): plays inside a sandboxed iframe
-  // (popups/redirects blocked). The unsandboxed "(ads)" servers are added
-  // by the frontend.
-  const embedServers = buildEmbedServers(type, id, seasonNum, episodeNum);
+  if ((sRaw !== null && parsedSeason === undefined) || (eRaw !== null && parsedEpisode === undefined)) {
+    return jsonResponse({ resolveVersion: 2, ok: false, error: "invalid_episode", servers: [] }, 400);
+  }
+  const seasonNum = type === "tv" ? parsedSeason || 1 : undefined;
+  const episodeNum = type === "tv" ? parsedEpisode || 1 : undefined;
+  const identity = { resolveVersion: 2, media: { type, id, s: seasonNum ?? null, e: episodeNum ?? null } };
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (!(await checkResolveRateLimit(env, ip))) {
+    return jsonResponse({ ...identity, ok: false, error: "rate_limited", servers: [] }, 429);
+  }
 
-  const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum);
+  const publicBase = env.PUBLIC_BASE || url.origin;
+  const attempt = { transient: false };
+  const resolved = await resolveServersByTmdb(env, type, id, seasonNum, episodeNum, attempt);
   if (!resolved) {
-    // No validated native stream: top-level ok stays false so the frontend
-    // falls back to the sandboxed embed servers unless imdb_id is missing.
-    const hideEmbed = await isUnreliableTmdbEmbed(env, type, id);
-    return jsonResponse({ ok: false, servers: hideEmbed ? [] : embedServers }, 404);
+    return jsonResponse({ ...identity, ok: false, error: attempt.transient ? "upstream_unavailable" : "not_found", servers: [] }, attempt.transient ? 503 : 404);
   }
 
   // Sign one stream/download token per quality (tokens live 3h).
@@ -771,9 +771,6 @@ async function handleApiResolve(
     }
     servers.push({ name: server.name, qualities });
   }
-  if (!resolved.unreliableEmbed) {
-    servers.push(...embedServers);
-  }
 
   // Top-level fields stay the default: best quality of the first server.
   const best = servers[0].qualities[0];
@@ -790,6 +787,7 @@ async function handleApiResolve(
   return jsonResponse(
     {
       ok: true,
+      ...identity,
       title: resolved.title,
       quality: best.quality,
       stream: best.stream,

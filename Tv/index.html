@@ -274,9 +274,7 @@
         </div>
       </div>
 
-      <!-- Server + quality, inline. Native direct servers first; the only
-           embed offered here is the sandboxed one. No unsandboxed server
-           is ever listed on this page, so nothing can open a pop-up. -->
+      <!-- The resolver supplies only verified direct playback choices. -->
       <div id="tvServerWrap" class="hidden space-y-3">
         <div>
           <p class="text-sm font-extrabold text-slate-400 mb-2">المشغّل — المباشر هو الأساسي</p>
@@ -354,13 +352,6 @@
       if (img instanceof HTMLImageElement && img.style.visibility === 'hidden') img.style.visibility = '';
     }, true);
 
-    // Sandbox flags for the embed iframe: scripts + same-origin so the
-    // player can run, but NO allow-popups / allow-top-navigation.
-    const EMBED_SANDBOX = 'allow-same-origin allow-scripts allow-presentation allow-forms';
-    // Only these still play inside the sandboxed iframe (verified live
-    // 2026-11-28); embedwave, 2embed, vidsrc, vidfast, nontongo and
-    // multiembed all refuse the sandbox now.
-    const SAFE_TV_EMBEDS = new Set(['vidzee', 'vidsrc-pk', 'vidsrc-pm', 'moviesapi']);
     const TV_PLATFORM_LABELS = {
       shahid: '💚 شاهد VIP',
       watchit: '🟠 واتش إت',
@@ -401,18 +392,54 @@
       } catch (e) {}
       return null;
     }
-    function buildTvEmbedFallbacks(type, id, s = 1, e = 1) {
-      const tv = type === 'tv';
-      const defs = [
-        ['vidzee', tv ? `https://player.vidzee.wtf/embed/tv/${id}/${s}/${e}` : `https://player.vidzee.wtf/embed/movie/${id}`],
-        ['vidsrc-pk', tv ? `https://embed.vidsrc.pk/tv/${id}/${s}-${e}` : `https://embed.vidsrc.pk/movie/${id}`],
-        ['vidsrc-pm', tv ? `https://vidsrc.pm/embed/tv/${id}/${s}/${e}` : `https://vidsrc.pm/embed/movie/${id}`],
-        ['moviesapi', tv ? `https://moviesapi.to/tv/${id}-${s}-${e}` : `https://moviesapi.to/movie/${id}`],
-      ];
-      return defs.map(([name, stream]) => ({ name, embed: true, qualities: [{ quality: 'HD', stream }] }));
+    // The resolver owns playback availability. Even a stale Worker response
+    // must never turn an embed template, an ad page, or an unknown link into a player.
+    function resolvedDirectServers(data) {
+      if (data?.ok !== true || !Array.isArray(data.servers)) return [];
+      const base = new URL(API_BASE);
+      return data.servers.filter(s => s && !s.ads && !s.embed && Array.isArray(s.qualities))
+        .map(s => ({ name: s.name, qualities: s.qualities.flatMap(q => {
+          if (!q || typeof q.stream !== 'string') return [];
+          try {
+            const url = new URL(q.stream, base);
+            if (url.origin !== base.origin || url.username || url.password || url.pathname !== '/stream' || !url.searchParams.get('t')) return [];
+            const quality = { quality: q.quality, stream: url.href, size: q.size };
+            if (typeof q.direct === 'string') {
+              try { const direct = new URL(q.direct); if (direct.protocol === 'https:' && !direct.username && !direct.password) quality.direct = direct.href; } catch {}
+            }
+            if (typeof q.download === 'string') {
+              try {
+                const dl = new URL(q.download, base);
+                if (dl.origin === url.origin && !dl.username && !dl.password && dl.pathname === url.pathname
+                    && dl.searchParams.get('t') === url.searchParams.get('t') && dl.searchParams.get('dl') === '1') quality.download = dl.href;
+              } catch {}
+            }
+            return [quality];
+          } catch { return []; }
+        }) })).filter(s => s.qualities.length);
     }
-
+    // v1 did not bind sources to a title/episode. Never treat its legacy
+    // payload (or an HTTP error page) as a playable response.
+    function readResolveEnvelope(status, data, type, id, s, e) {
+      const fail = error => ({ ok: false, error, servers: [] });
+      if (status === 429) return fail('rate_limited');
+      const m = data?.media;
+      if (data?.resolveVersion !== 2 || !m || m.type !== type || m.id !== Number(id)
+          || m.s !== (type === 'tv' ? Number(s || 1) : null)
+          || m.e !== (type === 'tv' ? Number(e || 1) : null)) return fail('upstream_unavailable');
+      if (status === 404 && data.error === 'not_found') return fail('not_found');
+      if (status !== 200 || data.ok !== true || !Array.isArray(data.servers)) return fail('upstream_unavailable');
+      return { ...data, servers: resolvedDirectServers(data) };
+    }
+    function unavailableMessage(data) {
+      if (data?.error === 'rate_limited') return 'طلبات كتير في وقت قصير. جرّب بعد شوية.';
+      if (data?.error === 'not_found' || data?.ok === true) return 'لا يوجد مصدر تشغيل مؤكد لهذا العمل حالياً.';
+      return 'تعذّر الاتصال بخدمة التشغيل حالياً. جرّب مرة أخرى.';
+    }
     let currentItem = null;
+    let tvDetailsGeneration = 0;
+    let tvPlaybackGeneration = 0;
+    let tvTriedServers = new Set();
     let heroItem = null;
     let seekFlashTimer = null;
     let selectedSeason = 1;
@@ -1003,15 +1030,16 @@
       const title = item.title || item.name || 'بدون عنوان';
       const date = item.release_date || item.first_air_date || '';
       const year = date ? date.slice(0, 4) : '';
-      const rating = item.vote_average ? item.vote_average.toFixed(1) : '7.5';
+      const rating = Number(item.vote_average) > 0 ? Number(item.vote_average).toFixed(1) : '';
+      const catalogOnly = !!item.catalog_only || !(Number(item.id) > 0);
       const poster = item.poster || (item.poster_path ? `${IMG_BASE}${item.poster_path}` : 'https://placehold.co/300x450/161e2e/94a3b8?text=No+Poster');
       const kind = item.media_type === 'tv' ? 'مسلسل' : 'فيلم';
       const type = item.media_type || (item.name ? 'tv' : 'movie');
       return `
-        <div class="tv-card tv-focus group cursor-pointer${extraClass ? ' ' + extraClass : ''}" tabindex="0" role="button" data-id="${item.id}" data-type="${type}">
+        <div class="${catalogOnly ? 'tv-info-card' : 'tv-card tv-focus group cursor-pointer'}${extraClass ? ' ' + extraClass : ''}" ${catalogOnly ? '' : `tabindex="0" role="button" data-id="${Number(item.id)}" data-type="${type}"` }>
           <div class="relative aspect-[2/3] bg-[#1f1f1f] overflow-hidden rounded-xl">
-            <img src="${poster}" alt="${title}" loading="lazy" class="w-full h-full object-cover rounded-xl group-hover:opacity-90 transition">
-            <span class="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 text-amber-400 text-sm font-extrabold border border-amber-500/20">⭐ ${rating}</span>
+            <img src="${escHtml(poster)}" alt="${escHtml(title)}" loading="lazy" class="w-full h-full object-cover rounded-xl group-hover:opacity-90 transition">
+            ${rating ? `<span class="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 text-amber-400 text-sm font-extrabold border border-amber-500/20">⭐ ${rating}</span>` : ''}
             <span class="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-black/75 text-slate-300 text-xs font-bold border border-white/10">${kind}</span>
             ${ribbon ? `<span class="tv-top10-ribbon">${ribbon}</span>` : ''}
           </div>
@@ -1020,7 +1048,7 @@
             ${enTitleOf(item) ? `<div class="text-xs text-slate-300 font-semibold truncate mt-0.5" dir="ltr" style="text-align:right">${escHtml(enTitleOf(item))}</div>` : ''}
             <div class="flex items-center justify-between mt-0.5 text-xs md:text-sm text-slate-400 font-medium">
               <span>${year}</span>
-              <span class="text-red-400 font-semibold">عرض ◀</span>
+              <span class="text-red-400 font-semibold">${catalogOnly ? 'للعرض فقط · تشغيل غير متاح' : 'عرض ◀'}</span>
             </div>
           </div>
         </div>`;
@@ -1054,17 +1082,17 @@
     // Hero: the first most-watched title, big backdrop + Play button.
     // Home view only; hidden in grid/search views.
     function renderHero(item) {
-      heroItem = item || null;
+      heroItem = item && !item.catalog_only && Number(item.id) > 0 ? item : null;
       const hero = document.getElementById('tvHero');
       if (!heroItem || !heroItem.backdrop_path) { hero.classList.add('hidden'); return; }
       const title = heroItem.title || heroItem.name || 'بدون عنوان';
       const date = heroItem.release_date || heroItem.first_air_date || '';
       const year = date ? date.slice(0, 4) : '';
-      const rating = heroItem.vote_average ? heroItem.vote_average.toFixed(1) : '7.5';
+      const rating = Number(heroItem.vote_average) > 0 ? Number(heroItem.vote_average).toFixed(1) : '';
       const kind = heroItem.media_type === 'tv' ? 'مسلسل' : 'فيلم';
       document.getElementById('tvHeroImg').src = `${IMG_BACKDROP}${heroItem.backdrop_path}`;
       document.getElementById('tvHeroTitle').innerText = title;
-      document.getElementById('tvHeroRating').innerText = `⭐ ${rating}`;
+      document.getElementById('tvHeroRating').innerText = rating ? `⭐ ${rating}` : '';
       document.getElementById('tvHeroYear').innerText = year;
       document.getElementById('tvHeroKind').innerText = kind;
       document.getElementById('tvHeroStory').innerText = heroItem.overview || '';
@@ -1368,10 +1396,13 @@
     }
 
     function mergeUniqueTvItems(existing, incoming) {
-      const seen = new Set(existing.map((i) => `${i.media_type}:${i.id}`));
+      const keyOf = i => Number(i.id) > 0
+        ? `${i.media_type}:${i.id}`
+        : JSON.stringify([i.media_type, i.providerUrl || i.title || i.name, i.year || i.release_date || i.first_air_date || '']);
+      const seen = new Set(existing.map(keyOf));
       const out = existing.slice();
       for (const item of incoming) {
-        const key = `${item.media_type}:${item.id}`;
+        const key = keyOf(item);
         if (!seen.has(key)) {
           seen.add(key);
           out.push(item);
@@ -1386,9 +1417,12 @@
         const p = { ...params, type, page: String(page) };
         delete p.alsoTv;
         const res = await fetch(`${API_BASE}/api/browse?${new URLSearchParams(p).toString()}`);
-        return res.json();
+        if (!res.ok) throw new Error('browse_failed');
+        const data = await res.json();
+        if (data?.ok === false || !Array.isArray(data?.results)) throw new Error('browse_failed');
+        return data;
       }));
-      const results = pages.flatMap((d) => d.results || []).filter((i) => !i.providerUrl);
+      const results = pages.flatMap((d) => d.results || []);
       if (params.alsoTv) {
         if (params.sort === 'top_rated') results.sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0));
         else results.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
@@ -1438,7 +1472,7 @@
         state.items = mergeUniqueTvItems(state.items, results);
         state.page = reachedPage;
         tvGridCount.innerText = `${state.items.length} عمل`;
-        tvGrid.innerHTML = state.items.map(cardHtml).join('');
+        tvGrid.innerHTML = state.items.map(item => cardHtml(item)).join('');
         bindCards(tvGrid);
       } catch (e) {
       } finally {
@@ -1586,7 +1620,7 @@
           updateTvLoadMoreUi();
           return;
         }
-        tvGrid.innerHTML = tvBrowseState.items.map(cardHtml).join('');
+        tvGrid.innerHTML = tvBrowseState.items.map(item => cardHtml(item)).join('');
         bindCards(tvGrid);
         updateTvLoadMoreUi();
       } catch (e) {
@@ -1599,7 +1633,7 @@
     document.getElementById('tvLoadMoreBtn')?.addEventListener('click', loadMoreTvBrowse);
 
     async function runSearch(query) {
-      ++tvBrowseReqId;
+      const seq = ++tvBrowseReqId;
       tvBrowseState = null;
       document.getElementById('tvLoadMoreWrap')?.classList.add('hidden');
       document.getElementById('tvGridFilterBar')?.classList.add('hidden');
@@ -1607,19 +1641,24 @@
       hideTvSuggest();
       showGridView();
       tvGridTitle.innerText = `🔍 نتائج البحث: ${query}`;
+      tvGridCount.innerText = '';
       tvGrid.innerHTML = Array(10).fill(0).map(() => '<div class="animate-pulse bg-brand-card rounded-2xl h-64 border border-brand-border"></div>').join('');
       try {
         const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}`);
+        if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
-        const items = (data.results || []).filter((i) => !i.providerUrl);
+        if (seq !== tvBrowseReqId) return;
+        if (data?.ok === false || !Array.isArray(data?.results)) throw new Error('search_failed');
+        const items = data.results;
         tvGridCount.innerText = `${items.length} عمل`;
         if (!items.length) {
           tvGrid.innerHTML = '<div class="col-span-full text-center py-16 text-slate-400"><p class="text-3xl mb-2">🍿</p><p class="text-base font-bold">لم يتم العثور على نتائج مطابقة.</p></div>';
           return;
         }
-        tvGrid.innerHTML = items.map(cardHtml).join('');
+        tvGrid.innerHTML = items.map(item => cardHtml(item)).join('');
         bindCards(tvGrid);
       } catch (e) {
+        if (seq !== tvBrowseReqId) return;
         tvGrid.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-base font-semibold">تعذر جلب البيانات. يرجى التحقق من اتصالك.</div>';
       }
     }
@@ -1713,11 +1752,12 @@
         const data = await res.json();
         if (seq !== tvSuggestSeq) return;
         if (tvSearchInput.value.trim() !== q) return;
-        renderTvSuggestItems((data.results || []).filter((i) => !i.providerUrl).slice(0, 6), false);
+        renderTvSuggestItems((data.results || []).filter((i) => !i.catalog_only && Number(i.id) > 0).slice(0, 6), false);
       } catch (e) {}
     }
     tvSearchInput.addEventListener('input', () => {
       const q = tvSearchInput.value.trim();
+      ++tvBrowseReqId;
       clearTimeout(tvSuggestTimer);
       if (!q) { hideTvSuggest(); return; }
       tvSuggestTimer = setTimeout(() => fetchTvSuggest(q), 250);
@@ -1736,9 +1776,13 @@
     // extra Play tap. For series, autoplay needs a season+episode (the
     // phone sends them; on the TV the episode buttons call playBest).
     async function openDetails(id, mediaType, autoplay = false, season = null, episode = null) {
+      const openSeq = ++tvDetailsGeneration;
+      closeTvPlayerWrap(false);
+      currentItem = null;
       try {
         const fetched = await fetchTvTmdbJson(`/${mediaType}/${id}`);
-        if (!fetched) throw new Error('details_failed');
+        if (openSeq !== tvDetailsGeneration) return;
+        if (!fetched || String(fetched.id) !== String(id)) throw new Error('details_failed');
         currentItem = fetched;
         currentItem.media_type = mediaType;
         const title = currentItem.title || currentItem.name;
@@ -1802,7 +1846,7 @@
           focusEl(document.getElementById('tvPlay'));
         }
       } catch (err) {
-        alert('تعذر فتح تفاصيل العمل.');
+        if (openSeq === tvDetailsGeneration) alert('تعذر فتح تفاصيل العمل.');
       }
     }
 
@@ -1883,10 +1927,11 @@
         <button data-season="${s.season_number}" class="tv-season tv-focus ${s.season_number === selectedSeason ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'} rounded-xl px-5 py-3 text-base font-bold border border-brand-border hover:bg-red-600 hover:text-white transition">الموسم ${s.season_number}</button>
       `).join('');
       const current = seasons.find((s) => s.season_number === selectedSeason);
+      const initialSeason = selectedSeason;
       const initCnt = current?.episode_count || 10;
       renderEpisodes(initCnt, wantEpisode);
       fetchTvSeasonData(tv.id, selectedSeason).then((sd) => {
-        if (sd && currentItem && currentItem.id === tv.id) renderEpisodes(initCnt, selectedEpisode, sd);
+        if (sd && currentItem && currentItem.id === tv.id && selectedSeason === initialSeason) renderEpisodes(initCnt, selectedEpisode, sd);
       });
       document.querySelectorAll('.tv-season').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1896,14 +1941,15 @@
           });
           btn.classList.remove('bg-slate-800', 'text-slate-300');
           btn.classList.add('bg-red-600', 'text-white');
-          selectedSeason = Number(btn.dataset.season);
+          closeTvPlayerWrap(false);
+          const requestedSeason = Number(btn.dataset.season);
+          selectedSeason = requestedSeason;
           const s = seasons.find((x) => x.season_number === selectedSeason);
           const cnt = s?.episode_count || 10;
           renderEpisodes(cnt);
           fetchTvSeasonData(tv.id, selectedSeason).then((sd) => {
-            if (sd && currentItem && currentItem.id === tv.id) renderEpisodes(cnt, selectedEpisode, sd);
+            if (sd && currentItem && currentItem.id === tv.id && selectedSeason === requestedSeason) renderEpisodes(cnt, selectedEpisode, sd);
           });
-          closeTvPlayerWrap(false);
           document.getElementById('tvServerWrap').classList.add('hidden');
         });
       });
@@ -1937,6 +1983,7 @@
           });
           btn.classList.remove('bg-slate-800', 'text-slate-300');
           btn.classList.add('bg-red-600', 'text-white');
+          resetPlayer(); // save the previous episode's position before changing its identity
           selectedEpisode = Number(btn.dataset.ep);
           tvSkipIntroDismissed = false;
           updateTvResumeButton();
@@ -1949,12 +1996,15 @@
     }
 
     function closeOverlay() {
+      ++tvDetailsGeneration;
+      ++tvTrailerLoadSeq;
       clearTvSleepTimer();
       trackProgress(true);
       syncTvProfileToCloud(false);
       closeTvPlayerWrap(false);
       overlay.classList.add('hidden');
       overlayOpen = false;
+      currentItem = null;
       document.body.classList.remove('overflow-hidden');
       document.getElementById('tvReportPanel').classList.add('hidden');
       loadTvPersonalRecommendations();
@@ -1973,7 +2023,7 @@
       const timer = setTimeout(() => controller.abort(), 30000);
       try {
         const res = await fetch(`${API_BASE}/api/resolve?${params.toString()}`, { signal: controller.signal });
-        return await res.json().catch(() => null);
+        return readResolveEnvelope(res.status, await res.json().catch(() => null), type, id, s, e);
       } catch (err) {
         return null;
       } finally {
@@ -2017,6 +2067,8 @@
       focusEl(toggleBtn && !toggleBtn.classList.contains('hidden') ? toggleBtn : document.getElementById('tvExitPlayer'));
     }
     function closeTvPlayerWrap(keepResume = false) {
+      ++tvPlaybackGeneration;
+      document.getElementById('tvPlay').disabled = false;
       if (keepResume) captureTvResume();
       resetPlayer();
       const wrap = document.getElementById('tvPlayerWrap');
@@ -2047,7 +2099,7 @@
       tvVideo.removeAttribute('src');
       tvVideo.load();
       tvVideo.classList.add('hidden');
-      tvFrame.src = '';
+      tvFrame.removeAttribute('src');
       tvFrame.classList.remove('hidden');
       hidePlayerStatus();
       updateTvHudState();
@@ -2057,8 +2109,9 @@
     }
     function armNativePlayTimeout() {
       clearNativePlayTimeout();
+      const generation = tvPlaybackGeneration;
       nativePlayTimer = setTimeout(() => {
-        if (!nativeActive) return;
+        if (!nativeActive || generation !== tvPlaybackGeneration) return;
         if (tvVideo.readyState < 2) {
           fallbackTvDirectOrNext('⚠️ المصدر المباشر مش شغال - جاري التبديل لمشغّل بديل...');
         }
@@ -2131,7 +2184,15 @@
       }
     });
 
+    let tvHistoryGeneration = -1;
     tvVideo.addEventListener('playing', () => {
+      if (!nativeActive || !currentItem) return;
+      if (tvHistoryGeneration !== tvPlaybackGeneration) {
+        tvHistoryGeneration = tvPlaybackGeneration;
+        recordCurrentTvHistory();
+        fetch(`${API_BASE}/api/view`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: currentItem.media_type, id: currentItem.id }) }).catch(() => {});
+      }
       clearNativePlayTimeout();
       if (currentItem) {
         const srv = selectedServer();
@@ -2142,7 +2203,7 @@
     tvVideo.addEventListener('pause', updateTvHudState);
     tvVideo.addEventListener('volumechange', updateTvHudState);
     tvFrame.addEventListener('load', () => {
-      if (!tvFrame.classList.contains('hidden')) hidePlayerStatus();
+      if (tvFrame.getAttribute('src') && !tvFrame.classList.contains('hidden')) hidePlayerStatus();
     });
 
     // Continue watching: save position every 3s from t>=2s, on pause,
@@ -2185,7 +2246,7 @@
     tvVideo.addEventListener('seeked', () => trackProgress(true));
     tvVideo.addEventListener('ended', () => {
       const meta = currentProgressMeta();
-      if (meta) markWatchedEntry(meta.type, currentItem.id, meta.s, meta.e, meta);
+      if (meta && nativeActive) markWatchedEntry(meta.type, currentItem.id, meta.s, meta.e, meta);
       updateTvResumeButton();
       if (tvSleepMode === 'ep') {
         clearTvSleepTimer();
@@ -2289,11 +2350,11 @@
       // (with its provider name), EmbedWave and backup embeds follow. The direct
       // server is the primary one and is pre-selected.
       serversRow.innerHTML = currentServers.map((s, i) => `
-        <button data-server="${i}" class="tv-server tv-focus ${i === selectedServerIdx ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'} rounded-xl px-6 py-4 text-lg font-bold border border-brand-border hover:bg-red-600 hover:text-white transition">${s.name === 'vidzee' ? '▶ VidZee' : (isEmbedServer(s) ? `▶ بديل (${s.name})` : `▶ مباشر (${s.name})`)}</button>
+        <button data-server="${i}" class="tv-server tv-focus ${i === selectedServerIdx ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'} rounded-xl px-6 py-4 text-lg font-bold border border-brand-border hover:bg-red-600 hover:text-white transition">▶ مباشر (${escHtml(s.name)})</button>
       `).join('');
       const server = selectedServer();
       qualitiesRow.innerHTML = (server ? server.qualities : []).map((q, i) => `
-        <button data-quality="${i}" class="tv-quality tv-focus ${i === selectedQualityIdx ? 'bg-amber-500 text-black' : 'bg-slate-800 text-slate-300'} rounded-xl px-5 py-3 text-base font-bold border border-brand-border hover:bg-amber-500 hover:text-black transition">${q.quality}</button>
+        <button data-quality="${i}" class="tv-quality tv-focus ${i === selectedQualityIdx ? 'bg-amber-500 text-black' : 'bg-slate-800 text-slate-300'} rounded-xl px-5 py-3 text-base font-bold border border-brand-border hover:bg-amber-500 hover:text-black transition">${escHtml(q.quality)}</button>
       `).join('');
       serversRow.querySelectorAll('.tv-server').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -2327,14 +2388,17 @@
         playActiveStream();
         return;
       }
-      if (currentServers && selectedServerIdx + 1 < currentServers.length) {
-        selectedServerIdx++;
+      tvTriedServers.add(selectedServerIdx);
+      const next = (currentServers || []).findIndex((_, i) => !tvTriedServers.has(i));
+      if (next >= 0) {
+        selectedServerIdx = next;
         selectedQualityIdx = 0;
         renderServerControls();
         playActiveStream();
         return;
       }
-      showPlayerStatus('⚠️ لا يوجد مصدر شغّال لهذا العمل حالياً.');
+      resetPlayer();
+      showPlayerStatus('لا يوجد مصدر شغّال لهذا العمل حالياً.');
     }
 
     function playActiveStream() {
@@ -2343,19 +2407,14 @@
       if (!server || !quality) return;
       resetPlayer();
       hidePlayerStatus();
-      if (isEmbedServer(server)) {
-        tvFrame.setAttribute('sandbox', EMBED_SANDBOX);
-        tvFrame.src = quality.stream;
-        tvFrame.classList.remove('hidden');
-        showPlayerStatus('جاري تحميل المشغّل...');
-      } else {
-        nativeActive = true;
-        tvUsingDirectCdn = Boolean(quality.direct);
-        tvVideo.src = quality.direct || quality.stream;
-        tvVideo.classList.remove('hidden');
-        tvVideo.play().catch(() => {});
-        armNativePlayTimeout();
-      }
+      if (isEmbedServer(server) || server.ads) return;
+      nativeActive = true;
+      tvUsingDirectCdn = Boolean(quality.direct);
+      tvVideo.src = quality.direct || quality.stream;
+      tvFrame.classList.add('hidden');
+      tvVideo.classList.remove('hidden');
+      tvVideo.play().catch(() => {});
+      armNativePlayTimeout();
       openTvPlayerWrap();
     }
 
@@ -2375,9 +2434,7 @@
       } catch (e) {}
     }
 
-    // EmbedWave fallback when the resolve fails, times out, or finds
-    // no direct copy: its URL is built from the TMDB id alone, so no
-    // Worker call is needed — the TV never ends on a dead screen.
+    // History is recorded only when confirmed native media actually plays.
     function recordCurrentTvHistory() {
       if (!currentItem) return;
       const type = currentItem.media_type === 'tv' ? 'tv' : 'movie';
@@ -2394,49 +2451,31 @@
       );
     }
 
-    function playEmbedwaveFallback(type) {
-      recordCurrentTvHistory();
-      const s = type === 'tv' ? selectedSeason : 1;
-      const e = type === 'tv' ? selectedEpisode : 1;
-      currentServers = buildTvEmbedFallbacks(type, currentItem.id, s || 1, e || 1);
-      selectedServerIdx = 0;
-      selectedQualityIdx = 0;
-      const prefSrv = readTvPrefServerMap()[type];
-      if (prefSrv && currentServers.length > 1) {
-        const prefIdx = currentServers.findIndex((s) => s && s.name === prefSrv && !isEmbedServer(s));
-        if (prefIdx >= 0) selectedServerIdx = prefIdx;
-      }
-      renderServerControls();
-      playActiveStream();
-      enterFullscreen();
-    }
-
     // Play the current title/episode at the best quality: first server,
     // first quality (the resolver already orders both best-first), then
     // fullscreen. Used by the Play button, by a film tap, by an episode
     // tap, and by a command from the phone.
     async function playBest() {
       if (!currentItem) return;
-      recordCurrentTvHistory();
+      const generation = ++tvPlaybackGeneration;
+      const item = currentItem, season = selectedSeason, episode = selectedEpisode;
+      resetPlayer();
+      currentServers = [];
+      tvTriedServers = new Set();
+      renderServerControls();
       const btn = document.getElementById('tvPlay');
       btn.innerText = '⏳ جاري تجهيز المشغّل...';
       btn.disabled = true;
       const type = currentItem.media_type;
       const data = await fetchResolve(type, currentItem.id, type === 'tv' ? selectedSeason : 0, type === 'tv' ? selectedEpisode : 0);
+      if (generation !== tvPlaybackGeneration || item !== currentItem || season !== selectedSeason || episode !== selectedEpisode) return;
       updateTvResumeButton();
       btn.disabled = false;
-      if (!data || !data.servers || data.servers.length === 0) {
-        playEmbedwaveFallback(type);
-        return;
-      }
-      // TV page: only direct native servers + allowlisted sandboxed embeds. A
-      // server is native when its qualities carry a download link; embeds must
-      // belong to SAFE_TV_EMBEDS so no unsandboxed external player appears here.
-      currentServers = data.servers.filter(
-        (s) => SAFE_TV_EMBEDS.has(s.name) || (s.qualities && s.qualities.some((q) => q.download)),
-      );
+      currentServers = data?.ok === true ? data.servers : [];
       if (!currentServers.length) {
-        playEmbedwaveFallback(type);
+        openTvPlayerWrap();
+        tvFrame.classList.add('hidden');
+        showPlayerStatus(unavailableMessage(data));
         return;
       }
       selectedServerIdx = 0;
@@ -2449,13 +2488,6 @@
       renderServerControls();
       playActiveStream();
       enterFullscreen();
-      try {
-        fetch(`${API_BASE}/api/view`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type, id: currentItem.id }),
-        }).catch(() => {});
-      } catch (e) {}
     }
 
     document.getElementById('tvPlay').addEventListener('click', playWithResume);
@@ -2507,6 +2539,8 @@
 
     document.getElementById('tvTrailer').addEventListener('click', () => {
       if (!tvTrailerKey) return;
+      ++tvPlaybackGeneration;
+      document.getElementById('tvPlay').disabled = false;
       resetPlayer();
       tvFrame.removeAttribute('sandbox');
       tvFrame.classList.remove('hidden');

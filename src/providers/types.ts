@@ -61,12 +61,19 @@ export interface ResolvedStream {
   fileName?: string;
 }
 
+export interface SearchOptions {
+  pages?: number;
+  /** Request-scoped observer. Absent for normal catalogue searches. */
+  onUnavailable?: () => void;
+  preserveCopies?: boolean;
+}
+
 export interface Provider {
   id: string;
   label: string;
   kinds: MediaKind[];
-  search(query: string, kind?: MediaKind, opts?: { pages?: number }): Promise<Candidate[]>;
-  getDetails(candidate: Candidate): Promise<MediaDetails>;
+  search(query: string, kind?: MediaKind, opts?: SearchOptions): Promise<Candidate[]>;
+  getDetails(candidate: Candidate, onUnavailable?: () => void): Promise<MediaDetails>;
   getEpisodeSources(episode: Episode): Promise<SourceLink[]>;
   resolveStream?(watchUrl: string): Promise<ResolvedStream>;
   // All direct variants on a watch page (e.g. Akwam lists 480p/720p/1080p

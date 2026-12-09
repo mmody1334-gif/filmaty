@@ -9,7 +9,7 @@ import { MyCimaProvider } from "./mycima.ts";
 import { NetflixGlobalProvider } from "./netflix-global.ts";
 import { TopCinemaProvider } from "./topcinema.ts";
 import { isRelevant } from "../engine/normalize.ts";
-import type { Candidate, MediaKind, Provider } from "./types.ts";
+import type { Candidate, MediaKind, Provider, SearchOptions } from "./types.ts";
 
 export const ALL_PROVIDERS: Provider[] = [
   new AkwamProvider(),
@@ -55,7 +55,7 @@ export async function searchAllProviders(
   // Spartacus. The bot passes { pages: 1 } — page 1 is where the exact
   // title lives. The site and the resolver pass nothing, so their recall
   // is unchanged.
-  searchOpts?: { pages?: number },
+  searchOpts?: SearchOptions,
 ): Promise<Candidate[]> {
   const activeProviders = ALL_PROVIDERS.filter(
     (p) => !disabledSites.includes(p.id) && (!onlySites || onlySites.includes(p.id)),
@@ -67,6 +67,7 @@ export async function searchAllProviders(
       try {
         return await p.search(query, kind, searchOpts);
       } catch (err) {
+        searchOpts?.onUnavailable?.();
         console.error(`Search error on provider ${p.id}:`, err);
         return [];
       }
@@ -85,6 +86,7 @@ export async function searchAllProviders(
 
       if (!isRelevant(cand.title, query)) continue;
 
+      if (keepPerSite && searchOpts?.preserveCopies) { merged.push(cand); continue; }
       const normTitle = cand.title.toLowerCase().replace(/[\s\-_:]+/g, "");
       const key = keepPerSite
         ? `${cand.site}:${cand.kind}:${normTitle}:${cand.year || ""}`

@@ -283,9 +283,9 @@ test("validateDirectUrl: 206 video/mp4 passes, 526 / HTML error page / throw fai
         });
       }
       if (url.includes("octet")) {
-        return new Response("x", {
+        return new Response(new Uint8Array([0,0,0,20,102,116,121,112,105,115,111,109]), {
           status: 200,
-          headers: { "Content-Type": "application/octet-stream", "Content-Length": "1" },
+          headers: { "Content-Type": "application/octet-stream", "Content-Length": "12" },
         });
       }
       if (url.includes("html-error")) {

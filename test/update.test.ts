@@ -2,11 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handleTelegramUpdate } from "../src/telegram/handlers.ts";
 
+// Locally served metadata and provider-index records; no direct media or
+// title-generated embed participates in either positive bot test.
+const endgame = {
+  id: 299534, media_type: "movie", title: "المنتقمون: نهاية اللعبة",
+  original_title: "Avengers: Endgame", release_date: "2019-04-24",
+  poster_path: "/fixture-endgame.jpg", vote_count: 24000,
+};
+
+function indexedMovieFixture(items: { id: number; original_title: string; release_date: string }[]): Response {
+  return new Response(items.map(m =>
+    `<div class="entry-box"><h3 class="entry-title"><a href="https://akwam.ss/movie/${m.id}/fixture">${m.original_title}</a></h3><span class="badge badge-pill badge-secondary">${m.release_date.slice(0,4)}</span></div>`
+  ).join(""), { headers: { "Content-Type": "text/html" } });
+}
+
 test("handleTelegramUpdate processes /film marvel endgame cleanly without throwing", async () => {
   const sentMessages: any[] = [];
   const editedMessages: any[] = [];
 
-  // Mock global fetch for Telegram API
+  // Mock every outbound route, including Telegram, metadata and provider search.
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const urlStr = String(input);
@@ -40,14 +54,22 @@ test("handleTelegramUpdate processes /film marvel endgame cleanly without throwi
       });
     }
 
-    // Pass through actual provider requests
-    return originalFetch(input, init);
+    const u = new URL(urlStr);
+    if (u.hostname === "api.themoviedb.org" && u.pathname === "/3/search/multi") {
+      return Response.json({ results: [endgame] });
+    }
+    if (u.hostname === "akwam.ss" && u.pathname === "/search") {
+      return indexedMovieFixture([endgame]);
+    }
+    return new Response("", { status: 404 });
+
   };
 
   try {
     const mockKv = new Map<string, string>();
     const mockEnv: any = {
       BOT_TOKEN: "test-bot-token",
+      PROVIDERS_DISABLED: "embed,netflix_global",
       CACHE: {
         get: async (k: string) => mockKv.get(k) || null,
         put: async (k: string, v: string) => { mockKv.set(k, v); },
@@ -66,6 +88,12 @@ test("handleTelegramUpdate processes /film marvel endgame cleanly without throwi
 
     const res = await handleTelegramUpdate(update, mockEnv);
     assert.equal(res.status, 200);
+
+    const stored = [...mockKv.entries()].find(([k]) => k.startsWith("mov_s:"));
+    assert.ok(stored, "the bot must persist its actual search result");
+    const [first] = JSON.parse(stored[1]).results;
+    assert.equal(first.tmdbId, endgame.id);
+    assert.equal(first.site, "akwam");
 
     // Initial status message must be sent
     assert.ok(sentMessages.length >= 1, "Status message should be sent");
@@ -97,10 +125,8 @@ test("handleTelegramUpdate processes /film marvel endgame cleanly without throwi
 
 // Search rebuild, stage 2: the bot's /film search must use the same
 // unified engine as the site (brands + famous-titles index + TMDB), not
-// the raw provider search. Hermetic: TMDB discover/search are mocked;
-// every provider site returns empty HTML, so the only attachable
-// candidates come from the embed provider, which generates them from
-// the query with no network.
+// the raw provider search. TMDB discovery/search and the provider index
+// are all local fixtures. Missing sites return an empty page.
 test("bot /film marvel uses the unified engine: Endgame first, same as the site", async () => {
   const sentMessages: any[] = [];
   const editedMessages: any[] = [];
@@ -169,8 +195,14 @@ test("bot /film marvel uses the unified engine: Endgame first, same as the site"
         headers: { "Content-Type": "application/json" },
       });
     }
-    // Every provider site: empty page -> no candidates except the embed
-    // provider, which generates one from the query with no network.
+    const u = new URL(urlStr);
+    if (u.hostname === "akwam.ss") {
+      // Brand discovery supplies the catalogue; this fixture's provider
+      // has no "marvel" index listing but does have exact work-title rows.
+      const q = (u.searchParams.get("q") || "").toLowerCase();
+      return indexedMovieFixture(marvelMovies.filter(m => m.original_title.toLowerCase() === q));
+    }
+    // Other provider indexes have no matching record.
     return new Response("", { status: 200, headers: { "Content-Type": "text/html" } });
   };
 
@@ -178,6 +210,7 @@ test("bot /film marvel uses the unified engine: Endgame first, same as the site"
     const mockKv = new Map<string, string>();
     const mockEnv: any = {
       BOT_TOKEN: "test-bot-token",
+      PROVIDERS_DISABLED: "embed,netflix_global",
       TMDB_KEY: "test-tmdb-key",
       CACHE: {
         get: async (k: string) => mockKv.get(k) || null,
