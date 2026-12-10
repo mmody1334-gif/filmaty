@@ -324,7 +324,7 @@
 
   <!-- Header -->
   <header class="sticky top-0 z-40 glass px-4 sm:px-6 py-2.5">
-    <div class="max-w-7xl mx-auto w-full flex items-center justify-between gap-3">
+    <div class="max-w-7xl mx-auto w-full flex flex-wrap items-center justify-between gap-3 gap-y-2">
       <div class="flex items-center gap-3 min-w-0">
         <button id="menuBtn" type="button" aria-label="القائمة" class="min-w-[44px] min-h-[44px] rounded-md bg-[#232323] border border-[#737373] text-white text-lg font-bold flex items-center justify-center hover:border-white transition">☰</button>
         <h1 id="brandHomeBtn" role="button" tabindex="0" class="text-2xl sm:text-3xl font-black tracking-tight text-[#e50914] select-none shrink-0">فيلماتي</h1>
@@ -353,8 +353,8 @@
           <span id="profileBtnAvatar" class="w-5 h-5 rounded bg-[#e50914] text-white text-[11px] font-black flex items-center justify-center shrink-0" aria-hidden="true">👤</span>
           <span id="profileBtnLabel" class="max-w-[76px] sm:max-w-[140px] truncate">دخول يوزر</span>
         </button>
-        <a id="getAppBtn" href="https://github.com/mmody1334-gif/filmaty/releases/latest/download/filmaty.apk" class="hidden min-h-[44px] items-center gap-1.5 px-2.5 sm:px-3.5 rounded-md bg-[#e50914] text-white text-xs font-black transition hover:bg-[#f6121d]">
-          <span>📲</span><span class="hidden sm:inline">التطبيق</span>
+        <a id="getAppBtn" href="https://github.com/mmody1334-gif/filmaty/releases/download/native-latest/filmaty-native.apk" download aria-label="تحميل التطبيق" title="تحميل تطبيق الأندرويد (APK)" class="flex min-h-[44px] items-center gap-1.5 px-2.5 sm:px-3.5 rounded-md bg-[#e50914] text-white text-xs font-black whitespace-nowrap transition hover:bg-[#f6121d]">
+          <span>📲</span><span>تحميل التطبيق</span>
         </a>
         <a href="Tv/" aria-label="وضع التلفزيون" title="وضع التلفزيون" class="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 rounded-md bg-[#232323] text-white border border-[#737373] hover:border-white text-xs font-bold transition">
           <span>📺</span><span class="hidden sm:inline">وضع التلفزيون</span>
@@ -1107,9 +1107,9 @@
     const IMG_BASE = `${API_BASE}/img/w342`;
     const IMG_BACKDROP = `${API_BASE}/img/w1280`;
     // English name under the Arabic one (title_en from the API).
-    if (!IN_APP && /Android/i.test(navigator.userAgent)) {
+    if (IN_APP) {
       const b = document.getElementById('getAppBtn');
-      if (b) { b.classList.remove('hidden'); b.classList.add('flex'); }
+      if (b) b.classList.add('hidden');
     }
     function enTitleOf(item) {
       const main = (item.title || item.name || '').trim().toLowerCase();

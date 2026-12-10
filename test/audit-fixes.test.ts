@@ -466,6 +466,11 @@ test("Frontend HTML includes subtitle lifecycle fixes and Stremio addon settings
   assert.ok(html.includes("btnTestStremio"));
   assert.ok(html.includes("admMinNativeVer"));
   assert.ok(html.includes("admChangelog"));
+  const getAppMatch = html.match(/<a\s+id="getAppBtn"[\s\S]*?<\/a>/);
+  assert.ok(getAppMatch, "expected #getAppBtn in header");
+  assert.ok(getAppMatch[0].includes("releases/download/native-latest/filmaty-native.apk"));
+  assert.ok(getAppMatch[0].includes("تحميل التطبيق"));
+  assert.ok(!/\bhidden\b/.test(getAppMatch[0]), "#getAppBtn should be visible by default");
 });
 
 test("rewritePublicIpv4ToNipIo and handleStreamProxy convert Xtream raw-IP 302 redirects to .nip.io", async () => {
