@@ -6601,13 +6601,16 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
       let recoveries = 0;
       matchesHls.on(window.Hls.Events.ERROR, (_ev, data) => {
         if (!data || !data.fatal) return;
-        if (recoveries < 2) {
+        const code = data?.response?.code || 0;
+        if (code !== 403 && code !== 404 && code !== 410 && recoveries < 2) {
           recoveries += 1;
           if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) matchesHls.startLoad();
           else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) matchesHls.recoverMediaError();
           return;
         }
-        playerTitle.textContent = `❌ تعذر تشغيل القناة الآن: ${ch.name || ''} (جرّب قناة بديلة أسفل المشغل)`;
+        playerTitle.textContent = code
+          ? `❌ تعذر تشغيل القناة (${code}): ${ch.name || ''} — جرّب قناة بديلة أسفل المشغل`
+          : `❌ تعذر تشغيل القناة الآن: ${ch.name || ''} (جرّب قناة بديلة أسفل المشغل)`;
         matchesHls.destroy();
       });
       matchesHls.loadSource(streamUrl);

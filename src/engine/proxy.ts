@@ -1,4 +1,28 @@
 import { signToken, verifyToken, type MediaPayload } from "./token.ts";
+import { isPrivateOrUnsafeHost } from "./stremio.ts";
+
+/**
+ * Cloudflare Workers rejects outbound fetch() to bare public IPv4 literals
+ * with HTTP 403 ("Error 1003: Direct IP access not allowed"). Xtream edge
+ * load-balancers frequently 302-redirect streams to bare edge IPs such as
+ * http://103.205.17.233:7355/... — mapping public IPv4 -> <ip>.nip.io keeps
+ * the exact edge IP while sending a valid hostname over DNS.
+ */
+export function rewritePublicIpv4ToNipIo(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (
+      /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(u.hostname) &&
+      !isPrivateOrUnsafeHost(u.hostname)
+    ) {
+      u.hostname = `${u.hostname}.nip.io`;
+      return u.href;
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
 
 export async function handleStreamProxy(request: Request, secret: string): Promise<Response> {
   if (request.method === "OPTIONS") {
@@ -35,8 +59,11 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
   if (parsedTarget.protocol !== "http:" && parsedTarget.protocol !== "https:") {
     return new Response("Unsupported target URL scheme", { status: 400 });
   }
+  if (isPrivateOrUnsafeHost(parsedTarget.hostname)) {
+    return new Response("Forbidden target host", { status: 403 });
+  }
 
-  const targetUrl = parsedTarget.href;
+  let currentUrl = rewritePublicIpv4ToNipIo(parsedTarget.href);
   const upstreamHeaders: Record<string, string> = {
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -56,14 +83,43 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
   }
 
   try {
-    const upstream = await fetch(targetUrl, {
-      method: request.method,
-      headers: upstreamHeaders,
-      redirect: "follow",
-      signal: AbortSignal.timeout(25000),
-    });
+    let upstream: Response | null = null;
+    for (let hop = 0; hop <= 5; hop++) {
+      currentUrl = rewritePublicIpv4ToNipIo(currentUrl);
+      const res = await fetch(currentUrl, {
+        method: request.method,
+        headers: upstreamHeaders,
+        redirect: "manual",
+        signal: AbortSignal.timeout(25000),
+      });
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const loc = res.headers.get("location");
+        if (loc && hop < 5) {
+          await res.body?.cancel().catch(() => {});
+          let nextUrl: URL;
+          try {
+            nextUrl = new URL(loc, currentUrl);
+          } catch {
+            return new Response("Invalid redirect URL", { status: 502 });
+          }
+          if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
+            return new Response("Unsupported redirect scheme", { status: 403 });
+          }
+          if (isPrivateOrUnsafeHost(nextUrl.hostname)) {
+            return new Response("Forbidden redirect host", { status: 403 });
+          }
+          currentUrl = rewritePublicIpv4ToNipIo(nextUrl.href);
+          continue;
+        }
+      }
+      upstream = res;
+      break;
+    }
+    if (!upstream) {
+      return new Response("Too many upstream redirects", { status: 502 });
+    }
 
-    const finalUrl = upstream.url || targetUrl;
+    const finalUrl = rewritePublicIpv4ToNipIo(upstream.url || currentUrl);
     const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
     const looksLikeSegment =
       /\.(ts|m4s|mp4|aac|key)(\?|$)/i.test(finalUrl) ||
@@ -101,11 +157,16 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
     // keep the upstream status (or 502 when it is not a valid HTTP error).
     if (!upstream.ok) {
       await upstream.body?.cancel().catch(() => {});
+      let upstreamHost = "";
+      try {
+        upstreamHost = new URL(finalUrl).hostname;
+      } catch {}
       return new Response(`Upstream error: HTTP ${upstream.status}`, {
         status: upstream.status,
         headers: {
           "content-type": "text/plain; charset=utf-8",
           "access-control-allow-origin": "*",
+          ...(upstreamHost ? { "x-upstream-host": upstreamHost } : {}),
         },
       });
     }
@@ -184,14 +245,14 @@ export async function rewriteHlsPlaylist(
         if (trimmed.startsWith("#EXT-X-KEY") && trimmed.includes('URI="')) {
           const m = trimmed.match(/URI="([^"]+)"/);
           if (m) {
-            const abs = new URL(m[1], base).href;
+            const abs = rewritePublicIpv4ToNipIo(new URL(m[1], base).href);
             const tok = await signToken({ u: abs, r: referer, n: title, k: "mp4", e: exp }, secret);
             return trimmed.replace(/URI="([^"]+)"/, `URI="${proxyOrigin}/stream?t=${encodeURIComponent(tok)}"`);
           }
         }
         return line;
       }
-      const absUrl = new URL(trimmed, base).href;
+      const absUrl = rewritePublicIpv4ToNipIo(new URL(trimmed, base).href);
       const segKind: "hls" | "mp4" = /\.m3u8(\?|$)/i.test(absUrl) ? "hls" : "mp4";
       const tok = await signToken({ u: absUrl, r: referer, n: title, k: segKind, e: exp }, secret);
       return `${proxyOrigin}/stream?t=${encodeURIComponent(tok)}`;

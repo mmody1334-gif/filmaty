@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import worker from "../src/index.ts";
 import { signToken, verifyToken } from "../src/engine/token.ts";
-import { handleStreamProxy, rewriteHlsPlaylist } from "../src/engine/proxy.ts";
+import { handleStreamProxy, rewriteHlsPlaylist, rewritePublicIpv4ToNipIo } from "../src/engine/proxy.ts";
 import { handleTelegramUpdate } from "../src/telegram/handlers.ts";
 import { renderPlayerHtml } from "../src/player/html.ts";
 import { isAllowedSubtitleUrl, srtToVtt } from "../src/engine/subtitles.ts";
@@ -457,4 +457,65 @@ test("Frontend HTML includes subtitle lifecycle fixes and Stremio addon settings
   assert.ok(html.includes("bottom-16 sm:bottom-20"));
   assert.ok(html.includes("admStremioAddons"));
   assert.ok(html.includes("btnTestStremio"));
+});
+
+test("rewritePublicIpv4ToNipIo and handleStreamProxy convert Xtream raw-IP 302 redirects to .nip.io", async () => {
+  assert.equal(
+    rewritePublicIpv4ToNipIo("http://103.205.17.233:7355/live/u/p/28242.m3u8?token=abc"),
+    "http://103.205.17.233.nip.io:7355/live/u/p/28242.m3u8?token=abc",
+  );
+  assert.equal(rewritePublicIpv4ToNipIo("http://pro.example.com:7355/live/u/p/28242.m3u8"), "http://pro.example.com:7355/live/u/p/28242.m3u8");
+  assert.equal(rewritePublicIpv4ToNipIo("http://127.0.0.1:8080/a.m3u8"), "http://127.0.0.1:8080/a.m3u8");
+
+  const origFetch = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = async (input: any) => {
+    const url = String(input);
+    fetched.push(url);
+    if (url === "http://pro.example.com:7355/live/u/p/28242.m3u8") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "http://103.205.17.233:7355/live/u/p/28242.m3u8?token=tok1" },
+      });
+    }
+    if (url === "http://103.205.17.233.nip.io:7355/live/u/p/28242.m3u8?token=tok1") {
+      return new Response("#EXTM3U\n#EXTINF:10.0,\n/hls/hash/28242_1.ts\n", {
+        status: 200,
+        headers: { "content-type": "application/x-mpegurl" },
+      });
+    }
+    if (url === "http://103.205.17.233.nip.io:7355/hls/hash/28242_1.ts") {
+      return new Response(new Uint8Array([0x47, 0x40]), {
+        status: 200,
+        headers: { "content-type": "video/mp2t" },
+      });
+    }
+    return new Response("unexpected: " + url, { status: 404 });
+  };
+
+  try {
+    const tok = await signToken(
+      { u: "http://pro.example.com:7355/live/u/p/28242.m3u8", n: "Live", k: "hls", e: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET,
+    );
+    const res = await handleStreamProxy(new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`), SECRET);
+    assert.equal(res.status, 200);
+    const playlist = await res.text();
+    const segUrl = playlist.split("\n").find((l) => l.startsWith(`${BASE}/stream?t=`));
+    assert.ok(segUrl, "expected tokenized segment URL");
+
+    const segTok = decodeURIComponent(new URL(segUrl).searchParams.get("t") || "");
+    const segPayload = await verifyToken(segTok, SECRET);
+    assert.equal(segPayload?.u, "http://103.205.17.233.nip.io:7355/hls/hash/28242_1.ts");
+
+    const segRes = await handleStreamProxy(new Request(segUrl), SECRET);
+    assert.equal(segRes.status, 200);
+    assert.deepEqual(fetched, [
+      "http://pro.example.com:7355/live/u/p/28242.m3u8",
+      "http://103.205.17.233.nip.io:7355/live/u/p/28242.m3u8?token=tok1",
+      "http://103.205.17.233.nip.io:7355/hls/hash/28242_1.ts",
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

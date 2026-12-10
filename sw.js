@@ -1,4 +1,4 @@
-const CACHE_NAME = "filmaty-shell-v2";
+const CACHE_NAME = "filmaty-shell-v3";
 const IMG_CACHE_LIMIT = 150;
 const PRECACHE_ASSETS = [
   "./",
