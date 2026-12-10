@@ -9,6 +9,7 @@ import { handleTelegramUpdate } from "../src/telegram/handlers.ts";
 import { renderPlayerHtml } from "../src/player/html.ts";
 import { isAllowedSubtitleUrl, srtToVtt } from "../src/engine/subtitles.ts";
 import { extractPlayableStremioStreams, parseStremioAddonUrls } from "../src/engine/stremio.ts";
+import { matchXtreamMovies, pickXtreamSeriesEpisode, stripXtreamPrefix } from "../src/engine/xtream-vod.ts";
 
 const SECRET = "test-secret-key-at-least-32-characters-long";
 const BASE = "https://filmaty.hudhaifa-bio.workers.dev";
@@ -526,4 +527,37 @@ test("rewritePublicIpv4ToNipIo and handleStreamProxy convert Xtream raw-IP 302 r
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("Xtream VOD prefix stripping, movie matching priority, and series episode lookup", () => {
+  assert.deepEqual(stripXtreamPrefix("FR| Interstellar (2014)"), { clean: "Interstellar (2014)", langScore: 0 });
+  assert.deepEqual(stripXtreamPrefix("EN| Interstellar (2014)"), { clean: "Interstellar (2014)", langScore: 10 });
+
+  const idx = [
+    { id: 101, name: "FR| Interstellar (2014)", norm: "interstellar", ls: 0, yr: "2014", ext: "mp4" },
+    { id: 102, name: "EN| 4K| Interstellar (2014)", norm: "interstellar", ls: 10, yr: "2014", ext: "mp4", tmdb: "157336" },
+    { id: 103, name: "Interstellar (1999)", norm: "interstellar", ls: 10, yr: "1999", ext: "mp4" },
+  ];
+  const matched = matchXtreamMovies(idx, 157336, ["Interstellar"], "2014", {
+    host: "http://xt.example.com:7355",
+    user: "u1",
+    pass: "p1",
+  });
+  assert.ok(matched.length >= 1);
+  assert.equal(matched[0].quality, "4K UHD");
+  assert.ok(matched[0].directVideoUrl.endsWith("/movie/u1/p1/102.mp4"));
+
+  const ep = pickXtreamSeriesEpisode(
+    {
+      episodes: {
+        "1": [
+          { id: "501", episode_num: 1, container_extension: "mp4" },
+          { id: "502", episode_num: 2, container_extension: "mkv" },
+        ],
+      },
+    },
+    1,
+    2,
+  );
+  assert.deepEqual(ep, { id: "502", ext: "mkv" });
 });

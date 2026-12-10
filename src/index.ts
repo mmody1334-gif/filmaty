@@ -37,6 +37,7 @@ import { getServerPenalties, recordServerReport } from "./engine/serverhealth.ts
 import { archiveResolvedStreamD1 } from "./engine/db.ts";
 import { fetchImdbId, handleApiSubtitles } from "./engine/subtitles.ts";
 import { fetchStremioStreams, parseStremioAddonUrls, testStremioAddons } from "./engine/stremio.ts";
+import { fetchTmdbBasicMeta, resolveXtreamVodStreams } from "./engine/xtream-vod.ts";
 import { handleApiTmdbProxy } from "./engine/tmdb-proxy.ts";
 import {
   getConfiguredLiveChannels,
@@ -921,8 +922,18 @@ async function handleApiResolve(
 
   const adminSettings = await getAdminSettings(env);
   const hasStremioAddons = parseStremioAddonUrls(adminSettings.stremioAddons).length > 0;
+  const hasXtreamVod = Boolean(
+    (adminSettings.xtreamHost || env.XTREAM_HOST || "").trim() &&
+      (adminSettings.xtreamUser || env.XTREAM_USER || "").trim() &&
+      (adminSettings.xtreamPass || env.XTREAM_PASS || "").trim(),
+  );
 
-  const [resolved, stremioServers] = await Promise.all([
+  let tmdbMetaPromise: Promise<{ titles: string[]; year?: string }> | null = null;
+  if (hasXtreamVod) {
+    tmdbMetaPromise = fetchTmdbBasicMeta(env, type, id);
+  }
+
+  const [resolved, stremioServers, xtreamServers, tmdbMeta] = await Promise.all([
     resolveServersByTmdb(env, type, id, seasonNum, episodeNum),
     hasStremioAddons
       ? (async () => {
@@ -931,16 +942,32 @@ async function handleApiResolve(
           return fetchStremioStreams(env, type, imdbId, seasonNum, episodeNum);
         })()
       : Promise.resolve([]),
+    hasXtreamVod && tmdbMetaPromise
+      ? (async () => {
+          const meta = await tmdbMetaPromise;
+          if (!meta.titles.length) return [];
+          return resolveXtreamVodStreams(
+            env,
+            type,
+            id,
+            meta.titles,
+            meta.year,
+            seasonNum || 1,
+            episodeNum || 1,
+          );
+        })()
+      : Promise.resolve([]),
+    tmdbMetaPromise || Promise.resolve({ titles: [] }),
   ]);
 
-  if (!resolved && stremioServers.length === 0) {
+  if (!resolved && stremioServers.length === 0 && xtreamServers.length === 0) {
     // No validated native stream: top-level ok stays false so the frontend
     // falls back to the sandboxed embed servers unless imdb_id is missing.
     const hideEmbed = await isUnreliableTmdbEmbed(env, type, id);
     return jsonResponse({ ok: false, servers: hideEmbed ? [] : embedServers }, 404);
   }
 
-  const displayTitle = resolved?.title || `TMDB ${id}`;
+  const displayTitle = resolved?.title || tmdbMeta.titles[0] || `TMDB ${id}`;
 
   // Sign one stream/download token per quality (tokens live 3h).
   // Expose raw `direct` URL on CORS-open CDN hosts (downet.net) so browsers can
@@ -993,6 +1020,39 @@ async function handleApiResolve(
       });
     }
     servers.push({ name: server.name, qualities });
+  }
+
+  for (const xSrv of xtreamServers) {
+    const qualities: Array<{
+      quality: string;
+      stream: string;
+      direct?: string;
+      download?: string;
+      size?: string;
+      hls?: boolean;
+    }> = [];
+    for (const q of xSrv.qualities) {
+      const token = await signToken(
+        {
+          u: q.directVideoUrl,
+          n: downloadDisplayName(displayTitle, seasonNum, episodeNum),
+          k: "mp4",
+          e: Math.floor(Date.now() / 1000) + 3 * 3600,
+        },
+        env.SIGNING_SECRET,
+      );
+      const stream = `${publicBase}/stream?t=${encodeURIComponent(token)}`;
+      // Never expose raw `direct` for Xtream VOD: keep credentials hidden and
+      // route through Worker /stream (.nip.io) so UAE viewers play without ISP blocks.
+      qualities.push({
+        quality: q.quality,
+        stream,
+        download: `${stream}&dl=1`,
+      });
+    }
+    if (qualities.length) {
+      servers.push({ name: xSrv.name, qualities });
+    }
   }
 
   for (const sSrv of stremioServers) {
