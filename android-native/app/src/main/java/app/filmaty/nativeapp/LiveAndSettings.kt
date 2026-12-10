@@ -53,12 +53,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
@@ -69,32 +74,90 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-// ---------------------------------------------------------------- Native ExoPlayer (Direct + HLS + VTT Subtitles)
+// ---------------------------------------------------------------- Native ExoPlayer (Direct + HLS + Decoupled VTT Subtitles)
 
+private data class VttCue(val startMs: Long, val endMs: Long, val text: String)
+
+private val VTT_TIME_RE = Regex("""(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})""")
+
+private fun parseVttTimestampMs(raw: String): Long? {
+    val m = VTT_TIME_RE.find(raw.trim()) ?: return null
+    val h = m.groupValues[1].trimEnd(':').toLongOrNull() ?: 0L
+    val min = m.groupValues[2].toLongOrNull() ?: 0L
+    val sec = m.groupValues[3].toLongOrNull() ?: 0L
+    val msStr = m.groupValues[4].padEnd(3, '0').take(3)
+    val ms = msStr.toLongOrNull() ?: 0L
+    return ((h * 3600L) + (min * 60L) + sec) * 1000L + ms
+}
+
+private fun parseVttCues(vtt: String): List<VttCue> {
+    if (vtt.isBlank()) return emptyList()
+    val cleaned = vtt.replace("\r\n", "\n").replace('\r', '\n')
+    val blocks = cleaned.split(Regex("""\n\s*\n"""))
+    val out = ArrayList<VttCue>()
+    for (block in blocks) {
+        val lines = block.split('\n')
+        val arrowIdx = lines.indexOfFirst { it.contains("-->") }
+        if (arrowIdx < 0) continue
+        val parts = lines[arrowIdx].split("-->")
+        if (parts.size < 2) continue
+        val startMs = parseVttTimestampMs(parts[0]) ?: continue
+        val endMs = parseVttTimestampMs(parts[1]) ?: continue
+        if (endMs <= startMs) continue
+        val text = lines.drop(arrowIdx + 1).joinToString("\n")
+            .replace(Regex("""\{\\[^}]*\}"""), "")
+            .replace(Regex("""<[^>]*>"""), "")
+            .replace(Regex("[\u202A-\u202E\u2066-\u2069]"), "")
+            .trim()
+        if (text.isNotEmpty()) {
+            out.add(VttCue(startMs, endMs, text))
+        }
+    }
+    return out
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 fun ExoVideoPlayer(
     url: String,
     isHls: Boolean,
     subtitleUrl: String? = null,
+    subtitleVttText: String = "",
+    subOffsetSec: Float = 0f,
     fallbackUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
     var activeUrl by remember(url) { mutableStateOf(url) }
     var errorMsg by remember(url) { mutableStateOf<String?>(null) }
+    var isBuffering by remember(url) { mutableStateOf(true) }
+    var reloadNonce by remember(url) { mutableStateOf(0) }
     var fullscreen by remember(url) { mutableStateOf(false) }
 
+    val cues = remember(subtitleVttText) { parseVttCues(subtitleVttText) }
+    var currentCaption by remember(url) { mutableStateOf("") }
+
     val player = remember(url) {
-        ExoPlayer.Builder(ctx).build()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        val dsFactory = DefaultDataSource.Factory(ctx, httpFactory)
+        ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+            .build()
     }
 
-    LaunchedEffect(activeUrl, isHls, subtitleUrl) {
+    LaunchedEffect(activeUrl, isHls, reloadNonce) {
         errorMsg = null
+        isBuffering = true
         val builder = MediaItem.Builder().setUri(Uri.parse(activeUrl))
         if (isHls || activeUrl.contains(".m3u8", ignoreCase = true)) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
-        if (!subtitleUrl.isNullOrBlank()) {
+        // Only attach remote subtitleUrl when decoupled VTT text is absent
+        if (subtitleVttText.isBlank() && !subtitleUrl.isNullOrBlank()) {
             val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
                 .setMimeType(MimeTypes.TEXT_VTT)
                 .setLanguage("ar")
@@ -103,16 +166,48 @@ fun ExoVideoPlayer(
             builder.setSubtitleConfigurations(listOf(sub))
         }
         val pos = player.currentPosition.coerceAtLeast(0L)
-        val sameStream = player.currentMediaItem?.localConfiguration?.uri?.toString() == activeUrl
+        val sameStream = reloadNonce == 0 && player.currentMediaItem?.localConfiguration?.uri?.toString() == activeUrl
         player.setMediaItem(builder.build(), !sameStream)
         if (sameStream && pos > 0L) player.seekTo(pos)
         player.prepare()
         player.playWhenReady = true
     }
 
+    LaunchedEffect(player, cues, subOffsetSec) {
+        if (cues.isEmpty()) {
+            currentCaption = ""
+            return@LaunchedEffect
+        }
+        while (true) {
+            val posMs = (player.currentPosition + (subOffsetSec * 1000f).toLong()).coerceAtLeast(0L)
+            val hit = cues.filter { posMs >= it.startMs && posMs < it.endMs }
+            currentCaption = if (hit.isEmpty()) "" else hit.joinToString("\n") { it.text }
+            delay(150L)
+        }
+    }
+
+    LaunchedEffect(activeUrl, isBuffering, errorMsg, reloadNonce, fallbackUrl) {
+        if (isBuffering && errorMsg == null) {
+            delay(25_000L)
+            if (isBuffering && errorMsg == null) {
+                if (!fallbackUrl.isNullOrBlank() && activeUrl != fallbackUrl) {
+                    activeUrl = fallbackUrl
+                } else {
+                    errorMsg = "انتهت مهلة تحميل الفيديو — جرب سيرفر تاني أو أعد المحاولة"
+                    isBuffering = false
+                }
+            }
+        }
+    }
+
     DisposableEffect(player, fallbackUrl) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+            }
+
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 if (!fallbackUrl.isNullOrBlank() && activeUrl != fallbackUrl) {
                     activeUrl = fallbackUrl
                 } else {
@@ -138,61 +233,41 @@ fun ExoVideoPlayer(
         onDispose { }
     }
 
+    val subFontSp = when (Session.subSize) {
+        "sm" -> 13
+        "lg" -> 18
+        else -> 15
+    }
+
     if (fullscreen) {
         Dialog(
             onDismissRequest = { fullscreen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { c ->
-                        PlayerView(c).apply {
-                            layoutParams = ViewGroup.LayoutParams(-1, -1)
-                            useController = true
-                            this.player = player
-                        }
-                    },
-                    update = { it.player = player },
-                )
-                Text(
-                    "✕ تصغير",
-                    style = t(13, FontWeight.ExtraBold, Color.White),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(14.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xAA000000))
-                        .clickable { fullscreen = false }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
+            ExoPlayerViewport(
+                player = player,
+                currentCaption = currentCaption,
+                subFontSp = subFontSp,
+                isBuffering = isBuffering,
+                hasError = errorMsg != null,
+                toggleLabel = "✕ تصغير",
+                compactToggle = false,
+                onToggleFullscreen = { fullscreen = false },
+            )
         }
     }
 
     Box(modifier.background(Color.Black)) {
         if (!fullscreen) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { c ->
-                    PlayerView(c).apply {
-                        layoutParams = ViewGroup.LayoutParams(-1, -1)
-                        useController = true
-                        this.player = player
-                    }
-                },
-                update = { it.player = player },
-            )
-            Text(
-                "⛶ ملء الشاشة",
-                style = t(12, FontWeight.ExtraBold, Color.White),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xAA000000))
-                    .clickable { fullscreen = true }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ExoPlayerViewport(
+                player = player,
+                currentCaption = currentCaption,
+                subFontSp = subFontSp,
+                isBuffering = isBuffering,
+                hasError = errorMsg != null,
+                toggleLabel = "⛶ ملء الشاشة",
+                compactToggle = true,
+                onToggleFullscreen = { fullscreen = true },
             )
         }
         val err = errorMsg
@@ -215,13 +290,73 @@ fun ExoVideoPlayer(
                         .background(Ink3)
                         .clickable {
                             errorMsg = null
-                            player.prepare()
-                            player.playWhenReady = true
+                            isBuffering = true
+                            reloadNonce++
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ExoPlayerViewport(
+    player: Player,
+    currentCaption: String,
+    subFontSp: Int,
+    isBuffering: Boolean,
+    hasError: Boolean,
+    toggleLabel: String,
+    compactToggle: Boolean,
+    onToggleFullscreen: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { c ->
+                PlayerView(c).apply {
+                    layoutParams = ViewGroup.LayoutParams(-1, -1)
+                    useController = true
+                    this.player = player
+                }
+            },
+            update = { it.player = player },
+        )
+        if (currentCaption.isNotEmpty()) {
+            Text(
+                currentCaption,
+                style = t(subFontSp, FontWeight.Bold, Color.White).copy(textAlign = TextAlign.Center),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp, start = 16.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        if (isBuffering && !hasError) {
+            Text(
+                "⏳ جاري تحميل الفيديو...",
+                style = t(13, FontWeight.Bold, Saffron2),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC15110D))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+        Text(
+            toggleLabel,
+            style = t(if (compactToggle) 12 else 13, FontWeight.ExtraBold, Color.White),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(if (compactToggle) 10.dp else 14.dp)
+                .clip(RoundedCornerShape(if (compactToggle) 8.dp else 10.dp))
+                .background(Color(0xAA000000))
+                .clickable { onToggleFullscreen() }
+                .padding(horizontal = if (compactToggle) 10.dp else 12.dp, vertical = if (compactToggle) 5.dp else 6.dp),
+        )
     }
 }
 

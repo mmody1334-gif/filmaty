@@ -619,7 +619,9 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                 ExoVideoPlayer(
                     url = streamUrl,
                     isHls = isHls,
-                    subtitleUrl = activeSub?.proxyUrl,
+                    subtitleUrl = null,
+                    subtitleVttText = activeVttText,
+                    subOffsetSec = subOffset,
                     fallbackUrl = fallbackProxy,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -786,12 +788,14 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                     Chip(tr.label, activeSub?.id == tr.id) { activeSub = tr }
                 }
             }
-            if (currentSrv?.embed == true && activeSub != null) {
+            if (activeSub != null) {
                 Spacer(Modifier.height(8.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        Chip("⏯ تشغيل/إيقاف", false) {
-                            embedWebView?.evaluateJavascript("window.__toggleSubRun && window.__toggleSubRun()", null)
+                    if (currentSrv?.embed == true) {
+                        item {
+                            Chip("⏯ تشغيل/إيقاف", false) {
+                                embedWebView?.evaluateJavascript("window.__toggleSubRun && window.__toggleSubRun()", null)
+                            }
                         }
                     }
                     item { Chip("-5ث", false) { subOffset -= 5f } }
