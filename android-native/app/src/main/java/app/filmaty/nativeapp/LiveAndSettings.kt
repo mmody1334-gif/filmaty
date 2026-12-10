@@ -571,6 +571,8 @@ fun SettingsAndAdminSection() {
     var subSize by remember { mutableStateOf(Session.subSize) }
     var updateMsg by remember { mutableStateOf("") }
     var foundUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var manualDownloading by remember { mutableStateOf(false) }
+    var manualProgress by remember { mutableStateOf(0f) }
 
     var adminUser by remember { mutableStateOf("Megoooo") }
     var adminPass by remember { mutableStateOf("") }
@@ -616,22 +618,34 @@ fun SettingsAndAdminSection() {
         GhostButton("🔄 فحص تحديثات التطبيق (الحالي n1.$currentCode)", Modifier.fillMaxWidth()) {
             updateMsg = "⏳ جاري الفحص..."
             scope.launch {
-                val u = Updater.check()
+                val u = Updater.check(ctx)
                 if (u == null) {
-                    updateMsg = "تعذر الفحص الآن."
-                } else if (u.code > currentCode) {
+                    foundUpdate = null
+                    updateMsg = "✅ لديك أحدث نسخة (n1.$currentCode)"
+                } else {
                     foundUpdate = u
                     updateMsg = "✨ يتوفر إصدار n1.${u.code}"
-                } else {
-                    updateMsg = "✅ لديك أحدث نسخة (n1.$currentCode)"
                 }
             }
         }
         if (updateMsg.isNotEmpty()) Text(updateMsg, style = t(13, color = Saffron2))
         val upd = foundUpdate
         if (upd != null) {
-            PrimaryButton("⬇️ تحميل وتثبيت n1.${upd.code}", Modifier.fillMaxWidth()) {
-                Updater.download(ctx)
+            if (upd.notes.isNotEmpty()) {
+                for (ln in upd.notes) Text("• " + ln.removePrefix("-").trim(), style = t(12, FontWeight.Normal))
+            }
+            PrimaryButton(
+                if (manualDownloading) "⏳ جاري التحميل... ${(manualProgress * 100).toInt()}%" else "⬇️ تحميل وتثبيت n1.${upd.code}",
+                Modifier.fillMaxWidth(),
+            ) {
+                if (manualDownloading) return@PrimaryButton
+                manualDownloading = true
+                manualProgress = 0f
+                scope.launch {
+                    val file = Updater.downloadApk(ctx) { p -> manualProgress = p }
+                    manualDownloading = false
+                    if (file != null) Updater.installApk(ctx, file) else updateMsg = "❌ فشل تحميل التحديث"
+                }
             }
         }
 
@@ -723,6 +737,37 @@ fun SettingsAndAdminSection() {
                 }
                 if (cfg.maintenanceMode) {
                     SmallField(cfg.maintenanceMessage, { cfg = cfg.copy(maintenanceMessage = it) }, "رسالة الصيانة")
+                }
+
+                Text("📲 التحديث الإجباري وسجل التغييرات", style = t(13, color = Saffron))
+                SmallField(
+                    if (cfg.minNativeVersionCode > 0) cfg.minNativeVersionCode.toString() else "",
+                    { v -> cfg = cfg.copy(minNativeVersionCode = v.filter { it.isDigit() }.toIntOrNull() ?: 0) },
+                    "أقل رقم نسخة مسموح (0 = اختياري)",
+                )
+                SmallField(cfg.forceUpdateMessage, { cfg = cfg.copy(forceUpdateMessage = it) }, "رسالة التحديث الإجباري (مثلاً: إصلاح عاجل)")
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 84.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Ink3)
+                        .border(BorderStroke(1.dp, Line), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                ) {
+                    BasicTextField(
+                        value = cfg.latestChangelog,
+                        onValueChange = { cfg = cfg.copy(latestChangelog = it) },
+                        textStyle = t(13, FontWeight.Normal, Color.White),
+                        cursorBrush = SolidColor(Saffron),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxWidth()) {
+                                if (cfg.latestChangelog.isEmpty()) Text("سجل التغييرات للمستخدمين (سطر لكل ميزة)", style = t(12, FontWeight.Normal, Mute))
+                                inner()
+                            }
+                        },
+                    )
                 }
 
                 if (saveMsg.isNotEmpty()) Text(saveMsg, style = t(13, color = Color(0xFF86EFAC)))

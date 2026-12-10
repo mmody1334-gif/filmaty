@@ -71,6 +71,7 @@ object Session {
     var guest by mutableStateOf(false)
     var subLang by mutableStateOf("ar")
     var subSize by mutableStateOf("md")
+    var lastSeenVersionCode by mutableStateOf(0)
 
     fun init(ctx: Context) {
         val p = ctx.getSharedPreferences("filmaty", Context.MODE_PRIVATE)
@@ -80,6 +81,12 @@ object Session {
         guest = p.getBoolean("guest", false)
         subLang = p.getString("subLang", "ar") ?: "ar"
         subSize = p.getString("subSize", "md") ?: "md"
+        lastSeenVersionCode = p.getInt("lastSeenVer", 0)
+    }
+
+    fun markVersionSeen(code: Int) {
+        lastSeenVersionCode = code
+        sp?.edit()?.putInt("lastSeenVer", code)?.apply()
     }
 
     fun saveSubPrefs(lang: String, size: String) {

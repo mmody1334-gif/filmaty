@@ -82,6 +82,12 @@ data class LiveChannel(
     val logo: String,
 )
 
+data class PublicSettingsData(
+    val minNativeVersionCode: Int = 0,
+    val forceUpdateMessage: String = "",
+    val latestChangelog: String = "",
+)
+
 data class AdminSettingsData(
     val xtreamHost: String = "",
     val xtreamUser: String = "",
@@ -94,6 +100,9 @@ data class AdminSettingsData(
     val enableLiveChannels: Boolean = true,
     val maintenanceMode: Boolean = false,
     val maintenanceMessage: String = "",
+    val minNativeVersionCode: Int = 0,
+    val forceUpdateMessage: String = "",
+    val latestChangelog: String = "",
 )
 
 data class StremioTestItem(
@@ -351,6 +360,17 @@ object Api {
         return tok to null
     }
 
+    suspend fun publicSettings(): PublicSettingsData? {
+        val o = requestJson("$BASE/api/public-settings", timeoutMs = 8000) ?: return null
+        if (!o.optBoolean("ok", false)) return null
+        val s = o.optJSONObject("settings") ?: return null
+        return PublicSettingsData(
+            minNativeVersionCode = s.optInt("minNativeVersionCode", 0),
+            forceUpdateMessage = s.optString("forceUpdateMessage", ""),
+            latestChangelog = s.optString("latestChangelog", ""),
+        )
+    }
+
     suspend fun getAdminSettings(token: String): AdminSettingsData? {
         val o = requestJson("$BASE/api/admin/settings", bearer = token) ?: return null
         if (!o.optBoolean("ok", false)) return null
@@ -367,6 +387,9 @@ object Api {
             enableLiveChannels = s.optBoolean("enableLiveChannels", true),
             maintenanceMode = s.optBoolean("maintenanceMode", false),
             maintenanceMessage = s.optString("maintenanceMessage", ""),
+            minNativeVersionCode = s.optInt("minNativeVersionCode", 0),
+            forceUpdateMessage = s.optString("forceUpdateMessage", ""),
+            latestChangelog = s.optString("latestChangelog", ""),
         )
     }
 
@@ -382,6 +405,9 @@ object Api {
             .put("enableLiveChannels", data.enableLiveChannels)
             .put("maintenanceMode", data.maintenanceMode)
             .put("maintenanceMessage", data.maintenanceMessage.trim())
+            .put("minNativeVersionCode", data.minNativeVersionCode.coerceAtLeast(0))
+            .put("forceUpdateMessage", data.forceUpdateMessage.trim())
+            .put("latestChangelog", data.latestChangelog.trim())
         if (newXtreamPass.isNotBlank()) b.put("xtreamPass", newXtreamPass.trim())
         val o = requestJson("$BASE/api/admin/settings", method = "POST", body = b.toString(), bearer = token)
         return o?.optBoolean("ok", false) == true

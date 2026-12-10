@@ -113,7 +113,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FilmatyApp() {
     val ctx = LocalContext.current
-    UpdatePrompt()
     var ready by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         Session.init(ctx)
@@ -124,6 +123,7 @@ fun FilmatyApp() {
         Box(Modifier.fillMaxSize().background(Ink))
         return
     }
+    UpdatePrompt()
     var showLogin by remember { mutableStateOf(Session.user == null && !Session.guest) }
     if (showLogin) {
         LoginScreen { showLogin = false }
