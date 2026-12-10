@@ -67,6 +67,7 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
   const upstreamHeaders: Record<string, string> = {
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept-Encoding": "identity",
   };
 
   if (payload.r) {
@@ -90,8 +91,9 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
         method: request.method,
         headers: upstreamHeaders,
         redirect: "manual",
+        cache: "no-store",
         signal: AbortSignal.timeout(25000),
-      });
+      } as RequestInit);
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         const loc = res.headers.get("location");
         if (loc && hop < 5) {
@@ -175,7 +177,14 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
     responseHeaders.set("access-control-allow-origin", "*");
     responseHeaders.set("access-control-allow-headers", "*");
     responseHeaders.set("access-control-allow-methods", "GET, HEAD, OPTIONS");
-    responseHeaders.set("accept-ranges", "bytes");
+    responseHeaders.set("cache-control", "no-store");
+
+    const upstreamAcceptRanges = (upstream.headers.get("accept-ranges") || "").toLowerCase();
+    if (range && upstream.status === 200) {
+      responseHeaders.set("accept-ranges", "none");
+    } else if (upstream.status === 206 || upstreamAcceptRanges !== "none") {
+      responseHeaders.set("accept-ranges", "bytes");
+    }
 
     for (const [key, val] of upstream.headers.entries()) {
       const lower = key.toLowerCase();
@@ -190,9 +199,16 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
       }
     }
 
-    // Default video content type if generic octet-stream
+    // Default video content type if missing or generic octet-stream
     if (!responseHeaders.has("content-type") || responseHeaders.get("content-type")?.includes("octet-stream")) {
-      responseHeaders.set("content-type", /\.ts(\?|$)/i.test(finalUrl) ? "video/mp2t" : "video/mp4");
+      const inferredType = /\.mkv(\?|$)/i.test(finalUrl)
+        ? "video/x-matroska"
+        : /\.webm(\?|$)/i.test(finalUrl)
+          ? "video/webm"
+          : /\.ts(\?|$)/i.test(finalUrl)
+            ? "video/mp2t"
+            : "video/mp4";
+      responseHeaders.set("content-type", inferredType);
     }
 
     // Force a file download when requested (?dl=1). Range support above is
@@ -213,7 +229,7 @@ export async function handleStreamProxy(request: Request, secret: string): Promi
       );
     }
 
-    const nullBodyStatus = upstream.status === 204 || upstream.status === 304;
+    const nullBodyStatus = request.method === "HEAD" || upstream.status === 204 || upstream.status === 304;
     if (nullBodyStatus) {
       await upstream.body?.cancel().catch(() => {});
     }

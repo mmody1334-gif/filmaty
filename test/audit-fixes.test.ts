@@ -561,3 +561,99 @@ test("Xtream VOD prefix stripping, movie matching priority, and series episode l
   );
   assert.deepEqual(ep, { id: "502", ext: "mkv" });
 });
+
+test("handleStreamProxy bypasses subrequest cache, forwards Range across 302 .nip.io redirect, and infers MKV type", async () => {
+  const origFetch = globalThis.fetch;
+  const calls: Array<{ url: string; cache?: string; range?: string; enc?: string }> = [];
+  globalThis.fetch = async (input: any, init?: RequestInit) => {
+    const url = String(input);
+    const hdrs = (init?.headers || {}) as Record<string, string>;
+    calls.push({
+      url,
+      cache: (init as { cache?: string } | undefined)?.cache,
+      range: hdrs["Range"] || hdrs["range"],
+      enc: hdrs["Accept-Encoding"] || hdrs["accept-encoding"],
+    });
+    if (url === "http://pro.example.com:7355/series/u/p/274793.mkv") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "http://95.217.115.245:7355/series/u/p/274793.mkv" },
+      });
+    }
+    if (url === "http://95.217.115.245.nip.io:7355/series/u/p/274793.mkv") {
+      return new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), {
+        status: 206,
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-range": "bytes 0-3/803605897",
+          "content-length": "4",
+          "accept-ranges": "bytes",
+          "cache-control": "public, max-age=3600",
+        },
+      });
+    }
+    return new Response("unexpected", { status: 404 });
+  };
+
+  try {
+    const tok = await signToken(
+      { u: "http://pro.example.com:7355/series/u/p/274793.mkv", n: "Dexter", k: "mp4", e: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET,
+    );
+    const res = await handleStreamProxy(
+      new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`, {
+        headers: { Range: "bytes=0-3" },
+      }),
+      SECRET,
+    );
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get("content-range"), "bytes 0-3/803605897");
+    assert.equal(res.headers.get("accept-ranges"), "bytes");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("content-type"), "video/x-matroska");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].cache, "no-store");
+    assert.equal(calls[0].range, "bytes=0-3");
+    assert.equal(calls[0].enc, "identity");
+    assert.equal(calls[1].url, "http://95.217.115.245.nip.io:7355/series/u/p/274793.mkv");
+    assert.equal(calls[1].cache, "no-store");
+    assert.equal(calls[1].range, "bytes=0-3");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("handleStreamProxy sets accept-ranges: none when upstream ignores Range with 200", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response("full", {
+      status: 200,
+      headers: { "content-type": "video/mp4", "content-length": "4", "accept-ranges": "bytes" },
+    });
+  try {
+    const tok = await signToken(
+      { u: "https://cdn.example.com/movie.mp4", n: "Movie", k: "mp4", e: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET,
+    );
+    const res = await handleStreamProxy(
+      new Request(`${BASE}/stream?t=${encodeURIComponent(tok)}`, { headers: { Range: "bytes=10-20" } }),
+      SECRET,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("accept-ranges"), "none");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("HEAD /api/subtitles returns status and headers with empty body instead of 404", async () => {
+  const res = await worker.fetch(
+    new Request(`${BASE}/api/subtitles?type=movie&id=278`, { method: "HEAD" }),
+    { SIGNING_SECRET: SECRET, TMDB_KEY: "dummy" } as any,
+    { waitUntil() {}, passThroughOnException() {} } as any,
+  );
+  assert.notEqual(res.status, 404);
+  const body = await res.text();
+  assert.equal(body, "");
+});

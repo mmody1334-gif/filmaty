@@ -181,8 +181,13 @@ export default {
       return handleApiTop10Egypt(request, env);
     }
 
-    if (url.pathname === "/api/subtitles" && request.method === "GET") {
-      return handleApiSubtitles(env, url);
+    if (url.pathname === "/api/subtitles" && (request.method === "GET" || request.method === "HEAD")) {
+      const res = await handleApiSubtitles(env, url);
+      if (request.method === "HEAD") {
+        await res.body?.cancel().catch(() => {});
+        return new Response(null, { status: res.status, headers: res.headers });
+      }
+      return res;
     }
 
     if (url.pathname === "/api/view" && request.method === "POST") {

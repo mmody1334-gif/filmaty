@@ -370,7 +370,7 @@ export async function resolveXtreamVodStreams(
       })
       .slice(0, 3);
 
-    const qualities: XtreamVodQuality[] = [];
+    const collected: Array<{ directVideoUrl: string; ext: string; ls: number }> = [];
     for (const cand of candidates) {
       const infoKey = `xtream:serinfo:v1:${creds.host}:${cand.id}`;
       let infoObj: unknown = null;
@@ -392,15 +392,20 @@ export async function resolveXtreamVodStreams(
 
       const ep = pickXtreamSeriesEpisode(infoObj, season, episode);
       if (ep) {
-        const qLabel = cand.ls === 0 ? "HD (مدبلج)" : qualities.length > 0 ? `HD (${qualities.length + 1})` : "HD";
-        qualities.push({
-          quality: qLabel,
+        collected.push({
           directVideoUrl: `${creds.host}/series/${encodeURIComponent(creds.user)}/${encodeURIComponent(creds.pass)}/${ep.id}.${ep.ext}`,
+          ext: ep.ext,
+          ls: cand.ls,
         });
       }
     }
 
-    if (!qualities.length) return [];
+    if (!collected.length) return [];
+    collected.sort((a, b) => (b.ls - a.ls) || ((b.ext === "mp4" ? 1 : 0) - (a.ext === "mp4" ? 1 : 0)));
+    const qualities: XtreamVodQuality[] = collected.map((q, idx) => ({
+      quality: q.ls === 0 ? "HD (مدبلج)" : idx > 0 ? `HD (${idx + 1})` : "HD",
+      directVideoUrl: q.directVideoUrl,
+    }));
     return [{ name: "سيرفر خاص (Xtream)", qualities }];
   } catch {
     return [];
