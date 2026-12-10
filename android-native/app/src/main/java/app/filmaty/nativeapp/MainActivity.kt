@@ -175,12 +175,46 @@ fun FilmatyApp() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var data by remember { mutableStateOf(Cache.home) }
     var failed by remember { mutableStateOf(false) }
+
+    val filters = remember {
+        listOf(
+            "🔥 الرئيسية",
+            "🎬 أفلام",
+            "📺 مسلسلات",
+            "🇪🇬 عربي",
+            "🔴 Netflix",
+            "🦸 مارفل",
+            "🍥 أنمي",
+            "⭐ الأعلى تقييماً",
+            "🆕 أحدث الأفلام",
+        )
+    }
+    var activeFilter by remember { mutableStateOf(0) }
+    var filterItems by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var filterPage by remember { mutableStateOf(1) }
+    var filterBusy by remember { mutableStateOf(false) }
+    var pickingRandom by remember { mutableStateOf(false) }
+
+    suspend fun fetchFilterPage(idx: Int, page: Int): List<Item> = when (idx) {
+        1 -> Api.browse(type = "movie", sort = "popular", page = page)
+        2 -> Api.browse(type = "tv", sort = "popular", page = page)
+        3 -> Api.browse(type = "movie", lang = "ar", sort = "popular", page = page)
+        4 -> Api.browse(type = "tv", collection = "netflix", sort = "popular", page = page)
+        5 -> Api.browse(type = "movie", collection = "marvel", sort = "popular", page = page)
+        6 -> Api.browse(type = "tv", genre = "16", lang = "ja", sort = "popular", page = page)
+        7 -> Api.browse(type = "movie", sort = "top_rated", page = page)
+        else -> Api.browse(type = "movie", sort = "now_playing", page = page)
+    }
+
     LaunchedEffect(Unit) {
         if (data == null) {
             val d = coroutineScope {
                 val h = async { Api.row("/trending/all/week", "movie") }
+                val t10 = async { Api.top10Egypt() }
                 val a = async { Api.row("/trending/movie/week", "movie") }
                 val b = async { Api.row("/trending/tv/week", "tv") }
                 val c = async { Api.row("/movie/top_rated", "movie") }
@@ -190,6 +224,7 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
                 HomeData(
                     h.await().filter { it.backdrop != null }.take(6),
                     listOf(
+                        "🏆 Top 10 في مصر" to t10.await(),
                         "أفلام رائجة" to a.await(),
                         "مسلسلات رائجة" to b.await(),
                         "الأعلى تقييمًا" to c.await(),
@@ -205,6 +240,15 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
             }
         }
     }
+
+    LaunchedEffect(activeFilter) {
+        if (activeFilter == 0) return@LaunchedEffect
+        filterBusy = true
+        filterPage = 1
+        filterItems = fetchFilterPage(activeFilter, 1)
+        filterBusy = false
+    }
+
     val d = data
     if (d == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -213,8 +257,8 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
         return
     }
     val pager = rememberPagerState(pageCount = { d.hero.size.coerceAtLeast(1) })
-    LaunchedEffect(d.hero.size) {
-        while (d.hero.size > 1) {
+    LaunchedEffect(d.hero.size, activeFilter) {
+        while (activeFilter == 0 && d.hero.size > 1) {
             delay(6500)
             pager.animateScrollToPage((pager.currentPage + 1) % d.hero.size)
         }
@@ -230,37 +274,100 @@ fun HomeScreen(listState: LazyListState, onOpen: (Item) -> Unit) {
             )
         }
         Scrim(Modifier.fillMaxSize())
-        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp), modifier = Modifier.fillMaxSize()) {
             item {
-                Row(
-                    Modifier.statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("فيلماتي", style = t(30, color = Saffron, family = Kufi))
-                }
-            }
-            if (d.hero.isNotEmpty()) item {
-                Column {
-                    HorizontalPager(state = pager, contentPadding = PaddingValues(horizontal = 14.dp), pageSpacing = 12.dp) { i ->
-                        val off = abs((pager.currentPage - i) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
-                        Box(
-                            Modifier.graphicsLayer {
-                                val sc = 1f - 0.08f * off
-                                scaleX = sc; scaleY = sc
-                                alpha = 1f - 0.45f * off
+                Column(Modifier.statusBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp).fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("فيلماتي", style = t(30, color = Saffron, family = Kufi))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Chip(if (pickingRandom) "⏳" else "🎲 فيلم", false) {
+                                if (pickingRandom) return@Chip
+                                pickingRandom = true
+                                scope.launch {
+                                    val list = Api.browse(type = "movie", sort = "top_rated", page = (1..4).random())
+                                    pickingRandom = false
+                                    if (list.isNotEmpty()) onOpen(list.random()) else toast(ctx, "تعذر اختيار فيلم الآن")
+                                }
                             }
-                        ) { HeroCard(d.hero[i], onOpen) }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
-                        for (i in d.hero.indices) Dot(i == pager.currentPage)
+                            Chip("🎲 مسلسل", false) {
+                                if (pickingRandom) return@Chip
+                                pickingRandom = true
+                                scope.launch {
+                                    val list = Api.browse(type = "tv", sort = "top_rated", page = (1..3).random())
+                                    pickingRandom = false
+                                    if (list.isNotEmpty()) onOpen(list.random()) else toast(ctx, "تعذر اختيار مسلسل الآن")
+                                }
+                            }
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(filters.indices.toList()) { idx ->
+                            Chip(filters[idx], activeFilter == idx) { activeFilter = idx }
+                        }
+                    }
                 }
             }
-            item(key = "alerts") { AlertsBanner(onOpen) }
-            if (Profile.progress.isNotEmpty()) item(key = "continue") { PosterRow("كمّل مشاهدة", Profile.progress, onOpen) }
-            if (Profile.myList.isNotEmpty()) item(key = "mylist") { PosterRow("قائمتي", Profile.myList, onOpen) }
-            for ((title, list) in d.rows) item(key = title) { PosterRow(title, list, onOpen) }
+            if (activeFilter != 0) {
+                if (filterBusy) {
+                    item { Text("⏳ جاري تحميل ${filters[activeFilter]}...", style = t(14, color = Mute), modifier = Modifier.padding(18.dp)) }
+                } else if (filterItems.isEmpty()) {
+                    item { Text("لا توجد نتائج متاحة حالياً.", style = t(14, color = Mute), modifier = Modifier.padding(18.dp)) }
+                } else {
+                    val chunks = filterItems.chunked(3)
+                    items(chunks) { rowItems ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            for (it in rowItems) {
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                                    PosterCard(it, width = 108.dp) { onOpen(it) }
+                                }
+                            }
+                            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                    item {
+                        Box(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                            GhostButton("عرض المزيد", Modifier.fillMaxWidth()) {
+                                scope.launch {
+                                    val nextPage = filterPage + 1
+                                    val more = fetchFilterPage(activeFilter, nextPage)
+                                    if (more.isNotEmpty()) {
+                                        filterPage = nextPage
+                                        val existing = filterItems.map { "${it.type}:${it.id}" }.toHashSet()
+                                        filterItems = filterItems + more.filter { existing.add("${it.type}:${it.id}") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (d.hero.isNotEmpty()) item {
+                    Column {
+                        HorizontalPager(state = pager, contentPadding = PaddingValues(horizontal = 14.dp), pageSpacing = 12.dp) { i ->
+                            val off = abs((pager.currentPage - i) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
+                            Box(
+                                Modifier.graphicsLayer {
+                                    val sc = 1f - 0.08f * off
+                                    scaleX = sc; scaleY = sc
+                                    alpha = 1f - 0.45f * off
+                                }
+                            ) { HeroCard(d.hero[i], onOpen) }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
+                            for (i in d.hero.indices) Dot(i == pager.currentPage)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+                item(key = "alerts") { AlertsBanner(onOpen) }
+                if (Profile.progress.isNotEmpty()) item(key = "continue") { PosterRow("كمّل مشاهدة", Profile.progress, onOpen) }
+                if (Profile.myList.isNotEmpty()) item(key = "mylist") { PosterRow("قائمتي", Profile.myList, onOpen) }
+                for ((title, list) in d.rows) item(key = title) { PosterRow(title, list, onOpen) }
+            }
         }
     }
 }
@@ -411,26 +518,35 @@ fun DetailsScreen(
 fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
     val baseEmbeds = remember(item.id, season, episode) { embedServers(item.type, item.id, season, episode) }
     var resolvedServers by remember(item.id, season, episode) { mutableStateOf<List<PlayableServer>>(emptyList()) }
+    var resolvingDirect by remember(item.id, season, episode) { mutableStateOf(true) }
     var pen by remember(item.id, season, episode) { mutableStateOf<Map<String, Int>?>(null) }
     var subTracks by remember(item.id, season, episode) { mutableStateOf<List<SubTrack>>(emptyList()) }
     var activeSub by remember(item.id, season, episode) { mutableStateOf<SubTrack?>(null) }
     var activeVttText by remember(item.id, season, episode) { mutableStateOf("") }
     var subOffset by remember(item.id, season, episode) { mutableStateOf(0f) }
+    var selServer by remember(item.id, season, episode) { mutableStateOf(0) }
+    var userPickedServer by remember(item.id, season, episode) { mutableStateOf(false) }
 
     LaunchedEffect(item.id, season, episode) {
         coroutineScope {
-            val resTask = async { Api.resolve(item.type, item.id, season, episode) }
-            val subTask = async { Api.subtitles(item.type, item.id, season, episode) }
-            val penTask = async { ServerHealth.penalties() }
-            resolvedServers = resTask.await()
-            val tracks = subTask.await()
-            subTracks = tracks
-            pen = penTask.await()
-            val pref = Session.subLang
-            if (pref != "off" && tracks.isNotEmpty()) {
-                activeSub = tracks.firstOrNull { it.langCode.equals(pref, ignoreCase = true) }
-                    ?: tracks.firstOrNull { it.langCode == "ar" }
-                    ?: tracks.firstOrNull()
+            launch { pen = ServerHealth.penalties() }
+            launch {
+                val tracks = Api.subtitles(item.type, item.id, season, episode)
+                subTracks = tracks
+                val pref = Session.subLang
+                if (pref != "off" && tracks.isNotEmpty()) {
+                    activeSub = tracks.firstOrNull { it.langCode.equals(pref, ignoreCase = true) }
+                        ?: tracks.firstOrNull { it.langCode == "ar" }
+                        ?: tracks.firstOrNull()
+                }
+            }
+            launch {
+                val res = Api.resolve(item.type, item.id, season, episode)
+                resolvedServers = res
+                resolvingDirect = false
+                if (res.isNotEmpty() && !userPickedServer) {
+                    selServer = 0
+                }
             }
         }
     }
@@ -448,7 +564,6 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
     }
 
     val scope = rememberCoroutineScope()
-    var selServer by remember(item.id, season, episode) { mutableStateOf(0) }
     var selQuality by remember(item.id, season, episode, selServer) { mutableStateOf(0) }
     var embedWebView by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
@@ -499,11 +614,13 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                 Text("⏳ جاري تجهيز السيرفرات...", style = t(14, color = Mute))
             } else if (!currentSrv.embed) {
                 val streamUrl = currentQ.direct ?: currentQ.stream
+                val fallbackProxy = if (currentQ.direct != null) currentQ.stream else null
                 val isHls = currentQ.hls || streamUrl.contains(".m3u8", ignoreCase = true)
                 ExoVideoPlayer(
                     url = streamUrl,
                     isHls = isHls,
                     subtitleUrl = activeSub?.proxyUrl,
+                    fallbackUrl = fallbackProxy,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -636,12 +753,15 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(14.dp))
-        Text("السيرفر", style = t(16), modifier = Modifier.padding(horizontal = 18.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("السيرفر", style = t(16))
+            if (resolvingDirect) Text("⏳ جاري البحث عن سيرفرات مباشرة / Xtream...", style = t(12, color = Saffron2))
+        }
         Spacer(Modifier.height(8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(servers.indices.toList()) { i ->
                 val label = if (!servers[i].embed) "⚡ ${servers[i].name}" else servers[i].name
-                Chip(label, i == selServer) { selServer = i; selQuality = 0 }
+                Chip(label, i == selServer) { userPickedServer = true; selServer = i; selQuality = 0 }
             }
         }
 
@@ -685,7 +805,7 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
 
         Spacer(Modifier.height(14.dp))
         Text(
-            "لو السيرفر مش شغال جرّب سيرفر تاني.",
+            "لو السيرفر مش شغال أو محجوب في بلدك (مثل الإمارات) اختر سيرفر ⚡ المباشر أو ⚡ سيرفر خاص (Xtream) بالأعلى.",
             style = t(13, FontWeight.Normal, Mute),
             modifier = Modifier.padding(horizontal = 18.dp),
         )

@@ -76,9 +76,11 @@ fun ExoVideoPlayer(
     url: String,
     isHls: Boolean,
     subtitleUrl: String? = null,
+    fallbackUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
+    var activeUrl by remember(url) { mutableStateOf(url) }
     var errorMsg by remember(url) { mutableStateOf<String?>(null) }
     var fullscreen by remember(url) { mutableStateOf(false) }
 
@@ -86,10 +88,10 @@ fun ExoVideoPlayer(
         ExoPlayer.Builder(ctx).build()
     }
 
-    LaunchedEffect(url, isHls, subtitleUrl) {
+    LaunchedEffect(activeUrl, isHls, subtitleUrl) {
         errorMsg = null
-        val builder = MediaItem.Builder().setUri(Uri.parse(url))
-        if (isHls || url.contains(".m3u8", ignoreCase = true)) {
+        val builder = MediaItem.Builder().setUri(Uri.parse(activeUrl))
+        if (isHls || activeUrl.contains(".m3u8", ignoreCase = true)) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         if (!subtitleUrl.isNullOrBlank()) {
@@ -101,17 +103,21 @@ fun ExoVideoPlayer(
             builder.setSubtitleConfigurations(listOf(sub))
         }
         val pos = player.currentPosition.coerceAtLeast(0L)
-        val sameStream = player.currentMediaItem?.localConfiguration?.uri?.toString() == url
+        val sameStream = player.currentMediaItem?.localConfiguration?.uri?.toString() == activeUrl
         player.setMediaItem(builder.build(), !sameStream)
         if (sameStream && pos > 0L) player.seekTo(pos)
         player.prepare()
         player.playWhenReady = true
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, fallbackUrl) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                errorMsg = "تعذر تشغيل البث (${error.errorCodeName})"
+                if (!fallbackUrl.isNullOrBlank() && activeUrl != fallbackUrl) {
+                    activeUrl = fallbackUrl
+                } else {
+                    errorMsg = "تعذر تشغيل البث (${error.errorCodeName})"
+                }
             }
         }
         player.addListener(listener)

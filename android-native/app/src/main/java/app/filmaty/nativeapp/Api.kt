@@ -7,6 +7,9 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 const val BASE = "https://filmaty.hudhaifa-bio.workers.dev"
 const val IMG = "https://image.tmdb.org/t/p/"
@@ -129,7 +132,20 @@ object Api {
             }
         }
 
-    fun parseItems(arr: JSONArray?, defType: String): List<Item> {
+    private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun isReleased(date: String): Boolean {
+        val d = date.trim()
+        if (d.length >= 10) return d.take(10) <= todayDateStr()
+        if (d.length >= 4) {
+            val y = d.take(4).toIntOrNull() ?: return true
+            val cy = todayDateStr().take(4).toIntOrNull() ?: 2026
+            return y <= cy
+        }
+        return true
+    }
+
+    fun parseItems(arr: JSONArray?, defType: String, onlyReleased: Boolean = false): List<Item> {
         if (arr == null) return emptyList()
         val out = ArrayList<Item>()
         for (i in 0 until arr.length()) {
@@ -139,6 +155,7 @@ object Api {
             val title = o.optString("title", "").ifEmpty { o.optString("name", "") }
             if (title.isEmpty()) continue
             val date = o.optString("release_date", "").ifEmpty { o.optString("first_air_date", "") }
+            if (onlyReleased && !isReleased(date)) continue
             out.add(
                 Item(
                     id = o.optInt("id"),
@@ -156,7 +173,39 @@ object Api {
     }
 
     suspend fun row(path: String, defType: String): List<Item> =
-        parseItems(tmdb(path)?.optJSONArray("results"), defType)
+        parseItems(tmdb(path)?.optJSONArray("results"), defType, onlyReleased = true)
+
+    suspend fun browse(
+        type: String,
+        lang: String? = null,
+        sort: String = "popular",
+        collection: String? = null,
+        genre: String? = null,
+        page: Int = 1,
+    ): List<Item> {
+        val qs = buildString {
+            append("type=").append(enc(type)).append("&sort=").append(enc(sort)).append("&page=").append(page)
+            if (!lang.isNullOrEmpty()) append("&lang=").append(enc(lang))
+            if (!collection.isNullOrEmpty()) append("&collection=").append(enc(collection))
+            if (!genre.isNullOrEmpty()) append("&genre=").append(enc(genre))
+        }
+        val o = requestJson("$BASE/api/browse?$qs", timeoutMs = 15000) ?: return emptyList()
+        return parseItems(o.optJSONArray("results"), type, onlyReleased = true)
+    }
+
+    suspend fun top10Egypt(): List<Item> {
+        val o = requestJson("$BASE/api/top10-egypt", timeoutMs = 15000) ?: return emptyList()
+        val plats = o.optJSONObject("platforms") ?: return emptyList()
+        val out = ArrayList<Item>()
+        val seen = HashSet<String>()
+        for (pKey in listOf("netflix", "shahid", "watchit", "yango")) {
+            val items = parseItems(plats.optJSONArray(pKey), "movie", onlyReleased = true)
+            for (it in items) {
+                if (seen.add("${it.type}:${it.id}")) out.add(it)
+            }
+        }
+        return out
+    }
 
     suspend fun detail(type: String, id: Int): Detail? {
         val o = tmdb("/$type/$id", append = "credits,similar") ?: return null
@@ -230,7 +279,7 @@ object Api {
 
     suspend fun resolve(type: String, id: Int, s: Int, e: Int): List<PlayableServer> {
         val qs = if (type == "tv") "type=tv&id=$id&s=$s&e=$e" else "type=movie&id=$id"
-        val o = requestJson("$BASE/api/resolve?$qs", timeoutMs = 25000) ?: return emptyList()
+        val o = requestJson("$BASE/api/resolve?$qs", timeoutMs = 40000) ?: return emptyList()
         if (!o.optBoolean("ok", false)) return emptyList()
         val arr = o.optJSONArray("servers") ?: return emptyList()
         val out = ArrayList<PlayableServer>()
