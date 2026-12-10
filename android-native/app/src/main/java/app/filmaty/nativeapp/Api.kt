@@ -494,9 +494,8 @@ fun embedServers(type: String, id: Int, s: Int, e: Int): List<EmbedServer> {
     val free = listOf(
         "vidzee" to if (tv) "https://player.vidzee.wtf/embed/tv/$id/$s/$e" else "https://player.vidzee.wtf/embed/movie/$id",
         "vidsrc-pk" to if (tv) "https://embed.vidsrc.pk/tv/$id/$s-$e" else "https://embed.vidsrc.pk/movie/$id",
-        "vidsrc-pm" to if (tv) "https://vidsrc.pm/embed/tv/$id/$s/$e" else "https://vidsrc.pm/embed/movie/$id",
-        // Matches by title: a remake can pick the wrong year, so it goes last.
-        "moviesapi" to if (tv) "https://moviesapi.to/tv/$id-$s-$e" else "https://moviesapi.to/movie/$id",
+        // vidsrc.pm (adware redirect) and moviesapi.to (domain no longer
+        // resolves) were dropped from the website on 2026-12-09; same here.
     ).map { EmbedServer(it.first, it.second, false) }
     val ads = listOf(
         if (tv) "https://vidnest.fun/tv/$id/$s/$e" else "https://vidnest.fun/movie/$id",

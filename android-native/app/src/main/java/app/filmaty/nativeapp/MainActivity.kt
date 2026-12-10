@@ -5,6 +5,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -524,8 +525,10 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
     var activeSub by remember(item.id, season, episode) { mutableStateOf<SubTrack?>(null) }
     var activeVttText by remember(item.id, season, episode) { mutableStateOf("") }
     var subOffset by remember(item.id, season, episode) { mutableStateOf(0f) }
-    var selServer by remember(item.id, season, episode) { mutableStateOf(0) }
-    var userPickedServer by remember(item.id, season, episode) { mutableStateOf(false) }
+    // The picked server is kept by name: when the direct (⚡/Xtream) servers
+    // arrive they are put in front of the list, which used to shift a picked
+    // index onto a different server. No pick = first server (⚡ once known).
+    var selName by remember(item.id, season, episode) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item.id, season, episode) {
         coroutineScope {
@@ -544,9 +547,6 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                 val res = Api.resolve(item.type, item.id, season, episode)
                 resolvedServers = res
                 resolvingDirect = false
-                if (res.isNotEmpty() && !userPickedServer) {
-                    selServer = 0
-                }
             }
         }
     }
@@ -563,6 +563,7 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
         resolvedServers + rankedEmbeds
     }
 
+    val selServer = selName?.let { n -> servers.indexOfFirst { it.name == n } }?.takeIf { it >= 0 } ?: 0
     val scope = rememberCoroutineScope()
     var selQuality by remember(item.id, season, episode, selServer) { mutableStateOf(0) }
     var embedWebView by remember { mutableStateOf<WebView?>(null) }
@@ -643,6 +644,17 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.javaScriptCanOpenWindowsAutomatically = false
                                 settings.setSupportMultipleWindows(false)
+                                // The embed players live in a cross-site iframe, so their
+                                // cookies are third-party. Android WebView blocks those by
+                                // default (Chrome, where the website plays, does not), which
+                                // breaks the players' Cloudflare checks and sessions.
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                // Drop the WebView markers ("; wv", "Version/4.0") so the
+                                // embed hosts see the same Chrome they serve on the website.
+                                settings.userAgentString = settings.userAgentString
+                                    .replace("; wv)", ")")
+                                    .replace(Regex(" Version/\\d+(\\.\\d+)*"), "")
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
                                         req.isForMainFrame
@@ -763,7 +775,7 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
         LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(servers.indices.toList()) { i ->
                 val label = if (!servers[i].embed) "⚡ ${servers[i].name}" else servers[i].name
-                Chip(label, i == selServer) { userPickedServer = true; selServer = i; selQuality = 0 }
+                Chip(label, i == selServer) { selName = servers[i].name; selQuality = 0 }
             }
         }
 
