@@ -33,6 +33,76 @@ data class Detail(
     val similar: List<Item>,
 )
 
+data class ResolvedQuality(
+    val quality: String,
+    val stream: String,
+    val direct: String? = null,
+    val hls: Boolean = false,
+)
+
+data class PlayableServer(
+    val name: String,
+    val qualities: List<ResolvedQuality>,
+    val embed: Boolean,
+    val ads: Boolean = false,
+)
+
+data class SubTrack(
+    val id: String,
+    val langCode: String,
+    val label: String,
+    val proxyUrl: String,
+)
+
+data class MatchTeam(
+    val name: String,
+    val shortName: String,
+    val logo: String,
+    val score: String,
+)
+
+data class MatchItem(
+    val id: String,
+    val league: String,
+    val leagueSlug: String,
+    val startTime: String,
+    val state: String,
+    val detail: String,
+    val clock: String,
+    val home: MatchTeam,
+    val away: MatchTeam,
+)
+
+data class LiveChannel(
+    val id: String,
+    val name: String,
+    val group: String,
+    val kind: String,
+    val url: String,
+    val logo: String,
+)
+
+data class AdminSettingsData(
+    val xtreamHost: String = "",
+    val xtreamUser: String = "",
+    val hasXtreamPass: Boolean = false,
+    val stremioAddons: String = "",
+    val siteTitle: String = "فيلماتي",
+    val announcementBanner: String = "",
+    val disabledProviders: String = "",
+    val enableMatches: Boolean = true,
+    val enableLiveChannels: Boolean = true,
+    val maintenanceMode: Boolean = false,
+    val maintenanceMessage: String = "",
+)
+
+data class StremioTestItem(
+    val base: String,
+    val ok: Boolean,
+    val name: String = "",
+    val error: String = "",
+)
+
 object Api {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -104,6 +174,238 @@ object Api {
 
     suspend fun episodeCount(id: Int, season: Int): Int =
         tmdb("/tv/$id/season/$season")?.optJSONArray("episodes")?.length() ?: 1
+
+    private suspend fun requestJson(
+        url: String,
+        method: String = "GET",
+        body: String? = null,
+        bearer: String? = null,
+        timeoutMs: Int = 18000,
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        var c: HttpURLConnection? = null
+        try {
+            c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = timeoutMs
+            c.requestMethod = method
+            if (!bearer.isNullOrBlank()) c.setRequestProperty("Authorization", "Bearer $bearer")
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.readText() ?: return@withContext null
+            JSONObject(text)
+        } catch (e: Exception) {
+            null
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    suspend fun fetchText(url: String): String? = withContext(Dispatchers.IO) {
+        var c: HttpURLConnection? = null
+        try {
+            c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            if (c.responseCode !in 200..299) return@withContext null
+            c.inputStream.bufferedReader().readText()
+        } catch (e: Exception) {
+            null
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    suspend fun resolve(type: String, id: Int, s: Int, e: Int): List<PlayableServer> {
+        val qs = if (type == "tv") "type=tv&id=$id&s=$s&e=$e" else "type=movie&id=$id"
+        val o = requestJson("$BASE/api/resolve?$qs", timeoutMs = 25000) ?: return emptyList()
+        if (!o.optBoolean("ok", false)) return emptyList()
+        val arr = o.optJSONArray("servers") ?: return emptyList()
+        val out = ArrayList<PlayableServer>()
+        for (i in 0 until arr.length()) {
+            val srv = arr.optJSONObject(i) ?: continue
+            if (srv.optBoolean("embed", false)) continue
+            val name = srv.optString("name", "")
+            if (name.equals("embedwave", ignoreCase = true)) continue
+            val qArr = srv.optJSONArray("qualities") ?: continue
+            val qsList = ArrayList<ResolvedQuality>()
+            for (j in 0 until qArr.length()) {
+                val q = qArr.optJSONObject(j) ?: continue
+                val streamUrl = q.optString("stream", "")
+                if (streamUrl.isEmpty()) continue
+                val directUrl = q.optString("direct", "").takeIf { it.isNotEmpty() && it != "null" }
+                qsList.add(
+                    ResolvedQuality(
+                        quality = q.optString("quality", "Auto"),
+                        stream = streamUrl,
+                        direct = directUrl,
+                        hls = q.optBoolean("hls", false),
+                    )
+                )
+            }
+            if (qsList.isNotEmpty()) {
+                out.add(PlayableServer(name = name.ifEmpty { "مباشر" }, qualities = qsList, embed = false))
+            }
+        }
+        return out
+    }
+
+    suspend fun subtitles(type: String, id: Int, s: Int, e: Int): List<SubTrack> {
+        val qs = if (type == "tv") "type=tv&id=$id&s=$s&e=$e" else "type=movie&id=$id"
+        val o = requestJson("$BASE/api/subtitles?$qs") ?: return emptyList()
+        val arr = o.optJSONArray("tracks") ?: return emptyList()
+        val out = ArrayList<SubTrack>()
+        for (i in 0 until arr.length()) {
+            val tr = arr.optJSONObject(i) ?: continue
+            val proxy = tr.optString("proxyUrl", "")
+            if (proxy.isEmpty()) continue
+            out.add(
+                SubTrack(
+                    id = tr.optString("id", i.toString()),
+                    langCode = tr.optString("langCode", "ar"),
+                    label = tr.optString("label", "ترجمة"),
+                    proxyUrl = proxy,
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun matches(dateStr: String): List<MatchItem> {
+        val o = requestJson("$BASE/api/matches?date=${enc(dateStr)}") ?: return emptyList()
+        val arr = o.optJSONArray("matches") ?: return emptyList()
+        val out = ArrayList<MatchItem>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val h = m.optJSONObject("home") ?: continue
+            val a = m.optJSONObject("away") ?: continue
+            out.add(
+                MatchItem(
+                    id = m.optString("id", i.toString()),
+                    league = m.optString("league", ""),
+                    leagueSlug = m.optString("leagueSlug", ""),
+                    startTime = m.optString("startTime", ""),
+                    state = m.optString("state", "pre"),
+                    detail = m.optString("detail", ""),
+                    clock = m.optString("clock", ""),
+                    home = MatchTeam(
+                        name = h.optString("name", ""),
+                        shortName = h.optString("shortName", ""),
+                        logo = h.optString("logo", ""),
+                        score = h.optString("score", "0"),
+                    ),
+                    away = MatchTeam(
+                        name = a.optString("name", ""),
+                        shortName = a.optString("shortName", ""),
+                        logo = a.optString("logo", ""),
+                        score = a.optString("score", "0"),
+                    ),
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun liveChannels(): List<LiveChannel> {
+        val o = requestJson("$BASE/api/live-channels", timeoutMs = 25000) ?: return emptyList()
+        val arr = o.optJSONArray("channels") ?: return emptyList()
+        val out = ArrayList<LiveChannel>(arr.length())
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            out.add(
+                LiveChannel(
+                    id = c.optString("id", i.toString()),
+                    name = c.optString("name", ""),
+                    group = c.optString("group", ""),
+                    kind = c.optString("kind", "hls"),
+                    url = c.optString("url", ""),
+                    logo = c.optString("logo", ""),
+                )
+            )
+        }
+        return out
+    }
+
+    suspend fun livePlay(id: String, name: String): String? {
+        val o = requestJson("$BASE/api/live-play?id=${enc(id)}&name=${enc(name)}") ?: return null
+        if (!o.optBoolean("ok", false)) return null
+        return o.optString("stream", "").takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun adminLogin(user: String, pass: String): Pair<String?, String?> {
+        val body = JSONObject().put("username", user.trim()).put("password", pass).toString()
+        val o = requestJson("$BASE/api/admin/login", method = "POST", body = body)
+            ?: return null to "تعذر الاتصال بالسيرفر"
+        val tok = o.optString("token", "").takeIf { it.isNotEmpty() }
+        if (tok == null) {
+            val err = when (o.optString("error", "")) {
+                "admin_not_configured" -> "كلمة سر الأدمن غير مضبوطة في Cloudflare"
+                "rate_limited" -> "محاولات كثيرة، انتظر قليلاً"
+                else -> "اسم الأدمن أو كلمة المرور غير صحيحة"
+            }
+            return null to err
+        }
+        return tok to null
+    }
+
+    suspend fun getAdminSettings(token: String): AdminSettingsData? {
+        val o = requestJson("$BASE/api/admin/settings", bearer = token) ?: return null
+        if (!o.optBoolean("ok", false)) return null
+        val s = o.optJSONObject("settings") ?: return null
+        return AdminSettingsData(
+            xtreamHost = s.optString("xtreamHost", ""),
+            xtreamUser = s.optString("xtreamUser", ""),
+            hasXtreamPass = s.optBoolean("hasXtreamPass", false),
+            stremioAddons = s.optString("stremioAddons", ""),
+            siteTitle = s.optString("siteTitle", "فيلماتي"),
+            announcementBanner = s.optString("announcementBanner", ""),
+            disabledProviders = s.optString("disabledProviders", ""),
+            enableMatches = s.optBoolean("enableMatches", true),
+            enableLiveChannels = s.optBoolean("enableLiveChannels", true),
+            maintenanceMode = s.optBoolean("maintenanceMode", false),
+            maintenanceMessage = s.optString("maintenanceMessage", ""),
+        )
+    }
+
+    suspend fun saveAdminSettings(token: String, data: AdminSettingsData, newXtreamPass: String): Boolean {
+        val b = JSONObject()
+            .put("xtreamHost", data.xtreamHost.trim())
+            .put("xtreamUser", data.xtreamUser.trim())
+            .put("stremioAddons", data.stremioAddons.trim())
+            .put("siteTitle", data.siteTitle.trim())
+            .put("announcementBanner", data.announcementBanner.trim())
+            .put("disabledProviders", data.disabledProviders.trim())
+            .put("enableMatches", data.enableMatches)
+            .put("enableLiveChannels", data.enableLiveChannels)
+            .put("maintenanceMode", data.maintenanceMode)
+            .put("maintenanceMessage", data.maintenanceMessage.trim())
+        if (newXtreamPass.isNotBlank()) b.put("xtreamPass", newXtreamPass.trim())
+        val o = requestJson("$BASE/api/admin/settings", method = "POST", body = b.toString(), bearer = token)
+        return o?.optBoolean("ok", false) == true
+    }
+
+    suspend fun testStremio(token: String, raw: String): List<StremioTestItem> {
+        val b = JSONObject().put("stremioAddons", raw.trim()).toString()
+        val o = requestJson("$BASE/api/admin/test-stremio", method = "POST", body = b, bearer = token)
+            ?: return emptyList()
+        val arr = o.optJSONArray("results") ?: return emptyList()
+        val out = ArrayList<StremioTestItem>()
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            out.add(
+                StremioTestItem(
+                    base = r.optString("base", ""),
+                    ok = r.optBoolean("ok", false),
+                    name = r.optString("name", ""),
+                    error = r.optString("error", ""),
+                )
+            )
+        }
+        return out
+    }
 }
 
 // Embed servers, verified live 2026-11-28 in Chrome.

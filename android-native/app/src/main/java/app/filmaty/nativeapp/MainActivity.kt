@@ -51,8 +51,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -79,6 +81,8 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import org.json.JSONObject
+import java.util.Locale
 
 sealed class Screen {
     object Home : Screen()
@@ -145,8 +149,9 @@ fun FilmatyApp() {
                     Crossfade(targetState = tab, animationSpec = tween(250), label = "tab") { tb ->
                         when (tb) {
                             0 -> HomeScreen(listState, openItem)
-                            1 -> SearchScreen(openItem)
-                            2 -> MyListScreen(openItem)
+                            1 -> MatchesScreen()
+                            2 -> SearchScreen(openItem)
+                            3 -> MyListScreen(openItem)
                             else -> AccountScreen { showLogin = true }
                         }
                     }
@@ -404,17 +409,75 @@ fun DetailsScreen(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
-    val baseServers = remember(item.id, season, episode) { embedServers(item.type, item.id, season, episode) }
-    var pen by remember { mutableStateOf<Map<String, Int>?>(null) }
-    LaunchedEffect(Unit) { pen = ServerHealth.penalties() }
-    val servers = remember(baseServers, pen) { ServerHealth.rank(baseServers, pen ?: emptyMap()) }
+    val baseEmbeds = remember(item.id, season, episode) { embedServers(item.type, item.id, season, episode) }
+    var resolvedServers by remember(item.id, season, episode) { mutableStateOf<List<PlayableServer>>(emptyList()) }
+    var pen by remember(item.id, season, episode) { mutableStateOf<Map<String, Int>?>(null) }
+    var subTracks by remember(item.id, season, episode) { mutableStateOf<List<SubTrack>>(emptyList()) }
+    var activeSub by remember(item.id, season, episode) { mutableStateOf<SubTrack?>(null) }
+    var activeVttText by remember(item.id, season, episode) { mutableStateOf("") }
+    var subOffset by remember(item.id, season, episode) { mutableStateOf(0f) }
+
+    LaunchedEffect(item.id, season, episode) {
+        coroutineScope {
+            val resTask = async { Api.resolve(item.type, item.id, season, episode) }
+            val subTask = async { Api.subtitles(item.type, item.id, season, episode) }
+            val penTask = async { ServerHealth.penalties() }
+            resolvedServers = resTask.await()
+            val tracks = subTask.await()
+            subTracks = tracks
+            pen = penTask.await()
+            val pref = Session.subLang
+            if (pref != "off" && tracks.isNotEmpty()) {
+                activeSub = tracks.firstOrNull { it.langCode.equals(pref, ignoreCase = true) }
+                    ?: tracks.firstOrNull { it.langCode == "ar" }
+                    ?: tracks.firstOrNull()
+            }
+        }
+    }
+
+    LaunchedEffect(activeSub) {
+        val tr = activeSub
+        activeVttText = if (tr != null) Api.fetchText(tr.proxyUrl) ?: "" else ""
+    }
+
+    val servers = remember(resolvedServers, baseEmbeds, pen) {
+        val rankedEmbeds = ServerHealth.rank(baseEmbeds, pen ?: emptyMap()).map {
+            PlayableServer(it.name, listOf(ResolvedQuality("HD", it.url)), embed = true, ads = it.ads)
+        }
+        resolvedServers + rankedEmbeds
+    }
+
     val scope = rememberCoroutineScope()
-    var sel by remember { mutableStateOf(0) }
-    val ctx = LocalContext.current
+    var selServer by remember(item.id, season, episode) { mutableStateOf(0) }
+    var selQuality by remember(item.id, season, episode, selServer) { mutableStateOf(0) }
+    var embedWebView by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customCb by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val ctx = LocalContext.current
+
     BackHandler(enabled = customView != null) { customCb?.onCustomViewHidden() }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+
+    LaunchedEffect(activeVttText, embedWebView) {
+        val wv = embedWebView ?: return@LaunchedEffect
+        wv.evaluateJavascript("window.__setSubCues && window.__setSubCues(${JSONObject.quote(activeVttText)})", null)
+    }
+
+    LaunchedEffect(subOffset, embedWebView) {
+        val wv = embedWebView ?: return@LaunchedEffect
+        wv.evaluateJavascript("window.__setSubOffsetVal && window.__setSubOffsetVal($subOffset)", null)
+    }
+
+    val currentSrv = servers.getOrNull(selServer)
+    val currentQ = currentSrv?.qualities?.getOrNull(selQuality) ?: currentSrv?.qualities?.firstOrNull()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(bottom = 28.dp),
+    ) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "→ رجوع",
@@ -430,78 +493,207 @@ fun PlayerScreen(item: Item, season: Int, episode: Int, onBack: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-            if (pen != null) key(sel, servers) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { c ->
-                        WebView(c).apply {
-                            setBackgroundColor(android.graphics.Color.BLACK)
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            val srv = servers[sel]
-                            settings.javaScriptCanOpenWindowsAutomatically = false
-                            settings.setSupportMultipleWindows(false)
-                            webViewClient = object : WebViewClient() {
-                                // The player page is our own wrapper; anything
-                                // trying to replace it (ad redirects, popups
-                                // falling back into this WebView) is dropped.
-                                override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
-                                    req.isForMainFrame
-                                override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
-                                    if (isAdHost(req.url.host)) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                                    customView = view
-                                    customCb = callback
-                                    val act = c as? Activity
-                                    (act?.window?.decorView as? ViewGroup)?.addView(
-                                        view,
-                                        FrameLayout.LayoutParams(-1, -1),
-                                    )
-                                }
 
-                                override fun onHideCustomView() {
-                                    val act = c as? Activity
-                                    customView?.let { (act?.window?.decorView as? ViewGroup)?.removeView(it) }
-                                    customView = null
-                                    customCb = null
-                                }
-                            }
-                            val url = srv.url
-                            val sandbox = if (srv.ads) "" else
-                                "sandbox='allow-scripts allow-same-origin allow-forms allow-presentation'"
-                            val html = "<html><body style='margin:0;background:#000'><iframe src='" + url +
-                                "' style='border:0;width:100vw;height:100vh' allowfullscreen " +
-                                "allow='autoplay; fullscreen; encrypted-media; picture-in-picture' " +
-                                sandbox + "></iframe></body></html>"
-                            loadDataWithBaseURL(BASE, html, "text/html", "utf-8", null)
-                        }
-                    },
-                    onRelease = { it.destroy() },
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black), contentAlignment = Alignment.Center) {
+            if (pen == null || currentSrv == null || currentQ == null) {
+                Text("⏳ جاري تجهيز السيرفرات...", style = t(14, color = Mute))
+            } else if (!currentSrv.embed) {
+                val streamUrl = currentQ.direct ?: currentQ.stream
+                val isHls = currentQ.hls || streamUrl.contains(".m3u8", ignoreCase = true)
+                ExoVideoPlayer(
+                    url = streamUrl,
+                    isHls = isHls,
+                    subtitleUrl = activeSub?.proxyUrl,
+                    modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                key(selServer, servers) {
+                    val fontRem = when (Session.subSize) {
+                        "sm" -> "0.9rem"
+                        "lg" -> "1.35rem"
+                        else -> "1.1rem"
+                    }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { c ->
+                            WebView(c).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.javaScriptCanOpenWindowsAutomatically = false
+                                settings.setSupportMultipleWindows(false)
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
+                                        req.isForMainFrame
+                                    override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                                        if (isAdHost(req.url.host)) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
+                                    override fun onPageFinished(view: WebView, url: String?) {
+                                        view.evaluateJavascript(
+                                            "window.__setSubCues && window.__setSubCues(${JSONObject.quote(activeVttText)});window.__setSubOffsetVal && window.__setSubOffsetVal($subOffset);",
+                                            null,
+                                        )
+                                    }
+                                }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                                        customView = view
+                                        customCb = callback
+                                        val act = c as? Activity
+                                        (act?.window?.decorView as? ViewGroup)?.addView(view, FrameLayout.LayoutParams(-1, -1))
+                                    }
+                                    override fun onHideCustomView() {
+                                        val act = c as? Activity
+                                        customView?.let { (act?.window?.decorView as? ViewGroup)?.removeView(it) }
+                                        customView = null
+                                        customCb = null
+                                    }
+                                }
+                                val sandbox = if (currentSrv.ads) "" else
+                                    "sandbox='allow-scripts allow-same-origin allow-forms allow-presentation'"
+                                val html = """
+                                    <html><head><meta name='viewport' content='width=device-width,initial-scale=1'>
+                                    <style>
+                                      body{margin:0;background:#000;overflow:hidden}
+                                      iframe{border:0;width:100vw;height:100vh}
+                                      #subOv{position:fixed;left:4vw;right:4vw;bottom:64px;text-align:center;pointer-events:none;z-index:2147483647;display:none}
+                                      #subTx{display:inline-block;max-width:92%;padding:4px 10px;border-radius:6px;background:rgba(0,0,0,0.8);color:#fff;font:700 $fontRem/1.45 sans-serif;unicode-bidi:plaintext;text-shadow:0 1px 4px #000;white-space:pre-line}
+                                    </style></head>
+                                    <body>
+                                      <iframe id='vf' src='${currentQ.stream}' allowfullscreen allow='autoplay; fullscreen; encrypted-media; picture-in-picture' $sandbox></iframe>
+                                      <div id='subOv' dir='rtl'><span id='subTx' dir='auto'></span></div>
+                                      <script>
+                                        (function(){
+                                          var cues=[],t=0,off=0,run=false,sig=false,sigAt=0,last=0,tmr=null;
+                                          function ts(s){var p=s.trim().split(':');return p.length===3?(+p[0]*3600+ +p[1]*60+ +p[2]):(p.length===2?(+p[0]*60+ +p[1]):0);}
+                                          function parse(v){
+                                            var out=[];
+                                            String(v||'').replace(/\r/g,'').split(/\n{2,}/).forEach(function(b){
+                                              var ls=b.split('\n'),i=-1;
+                                              for(var k=0;k<ls.length;k++){if(ls[k].indexOf('-->')>=0){i=k;break;}}
+                                              if(i<0)return;
+                                              var m=ls[i].match(/(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})/);
+                                              if(!m)return;
+                                              var txt=ls.slice(i+1).join('\n').replace(/\{\\[^}]*\}/g,'').replace(/<[^>]*>/g,'').replace(/[\u202A-\u202E\u2066-\u2069]/g,'').trim();
+                                              if(txt)out.push({a:ts(m[1].replace(',','.')),b:ts(m[2].replace(',','.')) ,txt:txt});
+                                            });
+                                            return out;
+                                          }
+                                          function render(){
+                                            var ov=document.getElementById('subOv'),tx=document.getElementById('subTx');
+                                            var et=Math.max(0,t+off);
+                                            var hit=cues.filter(function(c){return et>=c.a&&et<c.b;});
+                                            if(hit.length){tx.textContent=hit.map(function(c){return c.txt;}).join('\n');ov.style.display='block';}
+                                            else{tx.textContent='';ov.style.display='none';}
+                                          }
+                                          function tick(){
+                                            var n=performance.now();
+                                            if(run&&(!sig||n-sigAt<2500))t+=(n-last)/1000;
+                                            last=n;render();
+                                          }
+                                          function setRun(on){
+                                            run=!!on;last=performance.now();
+                                            if(run&&!tmr)tmr=setInterval(tick,250);
+                                            if(!run&&tmr){clearInterval(tmr);tmr=null;}
+                                            render();
+                                          }
+                                          window.__setSubCues=function(v){cues=parse(v);render();};
+                                          window.__setSubOffsetVal=function(v){off=Number(v)||0;render();};
+                                          window.__toggleSubRun=function(){setRun(!run);};
+                                          window.addEventListener('message',function(ev){
+                                            var d=ev.data;
+                                            if(typeof d==='string'){try{d=JSON.parse(d);}catch(e){return;}}
+                                            if(!d||typeof d!=='object')return;
+                                            var p=(d.data&&typeof d.data==='object')?d.data:d;
+                                            var evn=String(p.event||d.event||'').toLowerCase();
+                                            var ct=Number(p.currentTime??p.time??p.seconds??d.currentTime??d.time??d.seconds);
+                                            if(!isFinite(ct))return;
+                                            var n=performance.now();
+                                            if(evn==='pause'||evn==='ended'){sig=true;sigAt=0;t=ct;setRun(false);return;}
+                                            if(!evn||['timeupdate','play','playing','seeked','seeking','time','progress'].indexOf(evn)>=0){
+                                              sig=true;sigAt=n;t=ct;last=n;if(!run)setRun(true);else render();
+                                            }
+                                          });
+                                          window.addEventListener('blur',function(){
+                                            setTimeout(function(){if(document.activeElement&&document.activeElement.id==='vf'&&!sig&&!run&&cues.length)setRun(true);},60);
+                                          });
+                                        })();
+                                      </script>
+                                    </body></html>
+                                """.trimIndent()
+                                loadDataWithBaseURL(BASE, html, "text/html", "utf-8", null)
+                                embedWebView = this
+                            }
+                        },
+                        onRelease = {
+                            if (embedWebView === it) embedWebView = null
+                            it.destroy()
+                        },
+                    )
+                }
             }
         }
+
         Spacer(Modifier.height(14.dp))
         Text("السيرفر", style = t(16), modifier = Modifier.padding(horizontal = 18.dp))
         Spacer(Modifier.height(8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(servers.indices.toList()) { i -> Chip(servers[i].name, i == sel) { sel = i } }
+            items(servers.indices.toList()) { i ->
+                val label = if (!servers[i].embed) "⚡ ${servers[i].name}" else servers[i].name
+                Chip(label, i == selServer) { selServer = i; selQuality = 0 }
+            }
         }
+
+        if (currentSrv != null && currentSrv.qualities.size > 1) {
+            Spacer(Modifier.height(12.dp))
+            Text("الجودة", style = t(15), modifier = Modifier.padding(horizontal = 18.dp))
+            Spacer(Modifier.height(8.dp))
+            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(currentSrv.qualities.indices.toList()) { qi ->
+                    Chip(currentSrv.qualities[qi].quality, qi == selQuality) { selQuality = qi }
+                }
+            }
+        }
+
+        if (subTracks.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Text("الترجمة (CC)", style = t(15), modifier = Modifier.padding(horizontal = 18.dp))
+            Spacer(Modifier.height(8.dp))
+            LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { Chip("بدون ترجمة", activeSub == null) { activeSub = null } }
+                items(subTracks, key = { it.id }) { tr ->
+                    Chip(tr.label, activeSub?.id == tr.id) { activeSub = tr }
+                }
+            }
+            if (currentSrv?.embed == true && activeSub != null) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        Chip("⏯ تشغيل/إيقاف", false) {
+                            embedWebView?.evaluateJavascript("window.__toggleSubRun && window.__toggleSubRun()", null)
+                        }
+                    }
+                    item { Chip("-5ث", false) { subOffset -= 5f } }
+                    item { Chip("-1ث", false) { subOffset -= 1f } }
+                    item { Chip("${if (subOffset > 0) "+" else ""}${String.format(Locale.US, "%.1f", subOffset)}ث", subOffset != 0f) { subOffset = 0f } }
+                    item { Chip("+1ث", false) { subOffset += 1f } }
+                    item { Chip("+5ث", false) { subOffset += 5f } }
+                }
+            }
+        }
+
         Spacer(Modifier.height(14.dp))
         Text(
             "لو السيرفر مش شغال جرّب سيرفر تاني.",
             style = t(13, FontWeight.Normal, Mute),
             modifier = Modifier.padding(horizontal = 18.dp),
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Box(
             Modifier.padding(horizontal = 18.dp).clip(RoundedCornerShape(14.dp)).background(Ink3)
                 .clickable {
-                    val name = servers[sel].name
+                    val name = currentSrv?.name ?: return@clickable
                     scope.launch {
                         val ok = ServerHealth.report(name)
                         toast(ctx, if (ok) "شكراً، اتسجل البلاغ عن $name." else "تعذر إرسال البلاغ، جرب تاني.")

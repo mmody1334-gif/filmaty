@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +69,8 @@ object Session {
     var user by mutableStateOf<String?>(null)
     var pin by mutableStateOf("")
     var guest by mutableStateOf(false)
+    var subLang by mutableStateOf("ar")
+    var subSize by mutableStateOf("md")
 
     fun init(ctx: Context) {
         val p = ctx.getSharedPreferences("filmaty", Context.MODE_PRIVATE)
@@ -74,6 +78,14 @@ object Session {
         user = p.getString("user", null)
         pin = p.getString("pin", "") ?: ""
         guest = p.getBoolean("guest", false)
+        subLang = p.getString("subLang", "ar") ?: "ar"
+        subSize = p.getString("subSize", "md") ?: "md"
+    }
+
+    fun saveSubPrefs(lang: String, size: String) {
+        subLang = lang
+        subSize = size
+        sp?.edit()?.putString("subLang", lang)?.putString("subSize", size)?.apply()
     }
 
     fun save(u: String, p: String) {
@@ -87,7 +99,7 @@ object Session {
     }
 
     fun logout() {
-        sp?.edit()?.clear()?.apply()
+        sp?.edit()?.remove("user")?.remove("pin")?.remove("guest")?.apply()
         user = null; pin = ""; guest = false
         Profile.progress = emptyList()
         Profile.watched = emptySet()
@@ -104,11 +116,12 @@ object Profile {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    private suspend fun http(url: String, body: String? = null): JSONObject? = withContext(Dispatchers.IO) {
+    private suspend fun http(url: String, body: String? = null, pinHeader: String? = null): JSONObject? = withContext(Dispatchers.IO) {
         try {
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 15000
             c.readTimeout = 25000
+            if (!pinHeader.isNullOrEmpty()) c.setRequestProperty("X-Filmaty-Pin", pinHeader)
             if (body != null) {
                 c.requestMethod = "POST"
                 c.doOutput = true
@@ -152,7 +165,7 @@ object Profile {
         val u = userRaw.trim().lowercase().replace(Regex("\\s+"), "_")
         if (!Regex("^[a-z0-9_.\\-\\u0600-\\u06ff]{2,32}$").matches(u)) return LoginResult(false, "اكتب اسم مستخدم صحيح (حرفين على الأقل).")
         if (!Regex("^\\d{4}$").matches(pin)) return LoginResult(false, "الـ PIN لازم يكون 4 أرقام.")
-        val r = http("$BASE/api/profile?u=${enc(u)}&p=$pin") ?: return LoginResult(false, "تعذر الاتصال. تأكد من الإنترنت.")
+        val r = http("$BASE/api/profile?u=${enc(u)}", pinHeader = pin) ?: return LoginResult(false, "تعذر الاتصال. تأكد من الإنترنت.")
         if (!r.optBoolean("ok")) return LoginResult(false, "حصل خطأ، جرب تاني.")
         if (r.optBoolean("locked")) {
             return LoginResult(false, if (r.optString("error") == "too_many") "محاولات غلط كتير، جرب بعد ربع ساعة." else "الـ PIN غلط.")
@@ -169,7 +182,7 @@ object Profile {
 
     suspend fun load() {
         val u = Session.user ?: return
-        val r = http("$BASE/api/profile?u=${enc(u)}&p=${Session.pin}") ?: return
+        val r = http("$BASE/api/profile?u=${enc(u)}", pinHeader = Session.pin) ?: return
         if (r.optBoolean("locked")) return
         val p = r.optJSONObject("profile") ?: return
         progress = mapItems(p.optJSONObject("progress"), "updated")
@@ -375,28 +388,36 @@ fun MyListScreen(onOpen: (Item) -> Unit) {
 
 @Composable
 fun AccountScreen(onLogin: () -> Unit) {
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(18.dp)) {
-        Text("حسابي", style = t(30, color = Saffron, family = Kufi))
-        Spacer(Modifier.height(16.dp))
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 120.dp),
+    ) {
+        Text("حسابي والإعدادات", style = t(28, color = Saffron, family = Kufi))
+        Spacer(Modifier.height(14.dp))
         val u = Session.user
         if (u == null) {
             Text("إنت بتتصفح كزائر. سجّل دخولك عشان تتحفظ المشاهدة والقائمة.", style = t(14, FontWeight.Normal, Mute))
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             PrimaryButton("دخول", Modifier.fillMaxWidth()) { onLogin() }
         } else {
-            Text(u, style = t(26, color = Color.White))
-            Spacer(Modifier.height(6.dp))
-            Text("تقدمك وقائمتك متزامنين مع الموقع والتطبيقات.", style = t(14, FontWeight.Normal, Mute))
-            Spacer(Modifier.height(18.dp))
+            Text(u, style = t(24, color = Color.White))
+            Spacer(Modifier.height(4.dp))
+            Text("تقدمك وقائمتك متزامنين مع الموقع والتطبيقات.", style = t(13, FontWeight.Normal, Mute))
+            Spacer(Modifier.height(12.dp))
             GhostButton("تسجيل خروج", Modifier.fillMaxWidth()) { Session.logout(); onLogin() }
         }
+        Spacer(Modifier.height(16.dp))
+        SettingsAndAdminSection()
     }
 }
 
 @Composable
 fun BottomBar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val labels = listOf("الرئيسية", "بحث", "قائمتي", "حسابي")
-    val icons = listOf("⌂", "⌕", "★", "☺")
+    val labels = listOf("الرئيسية", "المباريات", "بحث", "قائمتي", "حسابي")
+    val icons = listOf("⌂", "⚽", "⌕", "★", "⚙")
     Row(
         modifier.navigationBarsPadding().padding(14.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
             .background(Color(0xF015110D)).border(BorderStroke(1.dp, Line), RoundedCornerShape(26.dp)).padding(6.dp),
@@ -412,8 +433,8 @@ fun BottomBar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier = Modifier) {
                     .clickable { onTab(i) }.padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(icons[i], style = t(20, color = fg))
-                Text(labels[i], style = t(11, FontWeight.ExtraBold, fg))
+                Text(icons[i], style = t(18, color = fg))
+                Text(labels[i], style = t(10, FontWeight.ExtraBold, fg))
             }
         }
     }
