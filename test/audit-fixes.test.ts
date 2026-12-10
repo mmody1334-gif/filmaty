@@ -379,6 +379,9 @@ test("Admin login, KV settings persistence, secret masking, and public settings"
         xtreamUser: "u9",
         xtreamPass: "secret9",
         siteTitle: "فيلماتي برو",
+        minNativeVersionCode: 14,
+        forceUpdateMessage: "تحديث ضروري لتشغيل البث",
+        latestChangelog: "- إصلاح البث\n- دعم Stremio",
       }),
     }),
     env,
@@ -393,6 +396,9 @@ test("Admin login, KV settings persistence, secret masking, and public settings"
   assert.equal(pubRes.status, 200);
   const pubBody = (await pubRes.json()) as any;
   assert.equal(pubBody.settings.siteTitle, "فيلماتي برو");
+  assert.equal(pubBody.settings.minNativeVersionCode, 14);
+  assert.equal(pubBody.settings.forceUpdateMessage, "تحديث ضروري لتشغيل البث");
+  assert.ok(pubBody.settings.latestChangelog.includes("دعم Stremio"));
   assert.equal(pubBody.settings.xtreamPass, undefined);
   assert.equal(pubBody.settings.xtreamUser, undefined);
 });
@@ -457,6 +463,8 @@ test("Frontend HTML includes subtitle lifecycle fixes and Stremio addon settings
   assert.ok(html.includes("bottom-16 sm:bottom-20"));
   assert.ok(html.includes("admStremioAddons"));
   assert.ok(html.includes("btnTestStremio"));
+  assert.ok(html.includes("admMinNativeVer"));
+  assert.ok(html.includes("admChangelog"));
 });
 
 test("rewritePublicIpv4ToNipIo and handleStreamProxy convert Xtream raw-IP 302 redirects to .nip.io", async () => {

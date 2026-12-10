@@ -6394,18 +6394,18 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
 <h2>🆕 جديد في فيلماتي</h2>
 <div style="font-size:12px;color:#a99f8e">آخر التحديثات على الموقع وعلى تطبيق الأندرويد</div>
 <h3>على الموقع</h3>
-<ul>
-<li>ترجمة عربية آلية للأفلام والمسلسلات اللي ملهاش ترجمة عربية جاهزة</li>
-<li>تحكم في لون وحجم وتأخير الترجمة</li>
-<li>زرار "السيرفر ده مش شغال": السيرفرات الواقفة بتنزل لآخر القايمة</li>
-<li>تنبيهات حلقات جديدة للمسلسلات اللي في قائمتك</li>
+<ul id="fmClSiteList">
+<li>قسم المباريات والبث المباشر (جدول المباريات + تشغيل قنوات beIN و SSC مباشرة)</li>
+<li>تحسين مزامنة الترجمة العربية على المشغّل وإضافة إزاحة التوقيت الدقيقة</li>
+<li>دعم إضافات Stremio (MP4 / HLS / ترجمة) وإدارة السيرفرات من لوحة الأدمن</li>
 </ul>
 <h3>في تطبيق الأندرويد (Native)</h3>
-<ul>
-<li>نافذة تحديث جوه التطبيق بتعرض اللي اتغير</li>
-<li>زرار الإبلاغ عن السيرفر اللي مش شغال</li>
-<li>تنبيهات الحلقات الجديدة على الشاشة الرئيسية</li>
+<ul id="fmClAppList">
+<li>قسم المباريات والبث المباشر + المشغّل المباشر و Stremio عبر ExoPlayer</li>
+<li>عرض سجل التغييرات عند أول فتح وتحميل التحديث وتثبيته مباشرة مع التحديث الإجباري</li>
+<li>إصلاح مزامنة الترجمة العربية وأزرار التقديم والتأخير، ولوحة الأدمن داخل حسابي</li>
 </ul>
+<div id="fmClCustomWrap" class="hidden"><h3>🆕 آخر ما تم إضافته</h3><ul id="fmClCustomList"></ul></div>
 <a class="fmcl-btn" href="https://github.com/mmody1334-gif/filmaty/releases/download/native-latest/filmaty-native.apk" download>⬇ حمّل تطبيق الأندرويد (APK)</a>
 <svg class="fmcl-pic" style="direction:ltr" viewBox="0 0 160 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="شكل تطبيق فيلماتي على الموبايل">
 <rect x="2" y="2" width="156" height="296" rx="24" fill="#0c0a08" stroke="#f0a32b" stroke-width="3"/>
@@ -6428,14 +6428,34 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
 (function(){
  try{
   if(/FilmatyApp\//.test(navigator.userAgent)) return;
-  var K='filmaty:changelog:2026-12-05';
-  if(localStorage.getItem(K)) return;
   var box=document.getElementById('fmCl'); if(!box) return;
-  function close(){ box.classList.remove('on'); try{ localStorage.setItem(K,'1'); }catch(e){} }
+  var activeKey='filmaty:changelog:2026-12-10-v2';
+  function hashText(s){
+   var h=2166136261;
+   for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}
+   return (h>>>0).toString(36);
+  }
+  function close(){ box.classList.remove('on'); try{ localStorage.setItem(activeKey,'1'); }catch(e){} }
   document.getElementById('fmClClose').addEventListener('click',close);
   box.addEventListener('click',function(e){ if(e.target===box) close(); });
-  box.querySelector('.fmcl-btn').addEventListener('click',function(){ try{ localStorage.setItem(K,'1'); }catch(e){} });
-  box.classList.add('on');
+  box.querySelector('.fmcl-btn').addEventListener('click',function(){ try{ localStorage.setItem(activeKey,'1'); }catch(e){} });
+  if(!localStorage.getItem(activeKey)) box.classList.add('on');
+  var base=(typeof API_BASE!=='undefined'?API_BASE:'');
+  fetch(base+'/api/public-settings').then(function(r){return r.ok?r.json():null;}).then(function(d){
+   var msg=d&&d.settings&&typeof d.settings.latestChangelog==='string'?d.settings.latestChangelog.trim():'';
+   if(!msg) return;
+   var k='filmaty:changelog:srv:'+hashText(msg);
+   var lines=msg.split(/\r?\n/).map(function(x){return x.replace(/^[-•*]\s*/,'').trim();}).filter(Boolean);
+   if(!lines.length) return;
+   var list=document.getElementById('fmClCustomList'), wrap=document.getElementById('fmClCustomWrap');
+   if(list&&wrap){
+    list.innerHTML='';
+    lines.forEach(function(ln){var li=document.createElement('li');li.textContent=ln;list.appendChild(li);});
+    wrap.classList.remove('hidden');
+   }
+   activeKey=k;
+   if(!localStorage.getItem(k)) box.classList.add('on');
+  }).catch(function(){});
  }catch(e){}
 })();
 </script>
@@ -6890,6 +6910,14 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
             <label class="flex items-center gap-2"><input id="admMaint" type="checkbox" class="accent-red-500"> وضع الصيانة</label>
           </div>
           <input id="admMaintMsg" type="text" placeholder="رسالة الصيانة (عند التفعيل)" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+
+          <p class="font-black text-amber-400 pt-2">📲 تحديثات تطبيق الأندرويد الإجبارية وسجل التغييرات</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input id="admMinNativeVer" type="number" min="0" placeholder="أقل رقم نسخة مسموح (0 = اختياري)" class="px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white" dir="ltr">
+            <input id="admForceMsg" type="text" placeholder="رسالة التحديث الإجباري (مثلاً: إصلاح عاجل)" class="sm:col-span-2 px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white">
+          </div>
+          <textarea id="admChangelog" rows="3" placeholder="سجل التغييرات للمستخدمين (سطر لكل ميزة جديدة)" class="w-full px-3 py-2 rounded-lg bg-neutral-900 border border-neutral-700 text-white text-xs"></textarea>
+
           <button type="submit" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black">💾 حفظ إعدادات السيرفر</button>
           <span id="adminSaveStatus" class="text-xs text-emerald-400 mr-2"></span>
         </form>
@@ -6969,6 +6997,9 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
       document.getElementById('admEnableLive').checked = s.enableLiveChannels !== false;
       document.getElementById('admMaint').checked = Boolean(s.maintenanceMode);
       document.getElementById('admMaintMsg').value = s.maintenanceMessage || '';
+      document.getElementById('admMinNativeVer').value = String(s.minNativeVersionCode || 0);
+      document.getElementById('admForceMsg').value = s.forceUpdateMessage || '';
+      document.getElementById('admChangelog').value = s.latestChangelog || '';
     } catch {}
   }
 
@@ -7015,6 +7046,9 @@ button, a.apk, .fm-tile { -webkit-tap-highlight-color: transparent; }
       enableLiveChannels: document.getElementById('admEnableLive').checked,
       maintenanceMode: document.getElementById('admMaint').checked,
       maintenanceMessage: document.getElementById('admMaintMsg').value.trim(),
+      minNativeVersionCode: Math.max(0, parseInt(document.getElementById('admMinNativeVer').value || '0', 10) || 0),
+      forceUpdateMessage: document.getElementById('admForceMsg').value.trim(),
+      latestChangelog: document.getElementById('admChangelog').value.trim(),
     };
     const passVal = document.getElementById('admXtPass').value;
     if (passVal) payload.xtreamPass = passVal;

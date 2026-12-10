@@ -14,6 +14,9 @@ export interface AdminSettings {
   enableLiveChannels?: boolean;
   disabledProviders?: string;
   stremioAddons?: string;
+  minNativeVersionCode?: number;
+  forceUpdateMessage?: string;
+  latestChangelog?: string;
   updatedAt?: number;
 }
 
@@ -24,6 +27,9 @@ export interface PublicSettings {
   maintenanceMessage: string;
   enableMatches: boolean;
   enableLiveChannels: boolean;
+  minNativeVersionCode: number;
+  forceUpdateMessage: string;
+  latestChangelog: string;
 }
 
 function b64uEncode(bytes: Uint8Array): string {
@@ -145,6 +151,15 @@ export async function saveAdminSettings(env: Env, patch: Partial<AdminSettings>)
     ...(typeof patch.stremioAddons === "string"
       ? { stremioAddons: patch.stremioAddons.trim().slice(0, 1500) }
       : {}),
+    ...(typeof patch.minNativeVersionCode === "number" && Number.isFinite(patch.minNativeVersionCode)
+      ? { minNativeVersionCode: Math.max(0, Math.min(9999, Math.floor(patch.minNativeVersionCode))) }
+      : {}),
+    ...(typeof patch.forceUpdateMessage === "string"
+      ? { forceUpdateMessage: patch.forceUpdateMessage.trim().slice(0, 240) }
+      : {}),
+    ...(typeof patch.latestChangelog === "string"
+      ? { latestChangelog: patch.latestChangelog.trim().slice(0, 1500) }
+      : {}),
     updatedAt: Date.now(),
   };
   await env.CACHE?.put(ADMIN_SETTINGS_KEY, JSON.stringify(next));
@@ -159,5 +174,11 @@ export function toPublicSettings(s: AdminSettings): PublicSettings {
     maintenanceMessage: s.maintenanceMessage || "",
     enableMatches: s.enableMatches !== false,
     enableLiveChannels: s.enableLiveChannels !== false,
+    minNativeVersionCode:
+      typeof s.minNativeVersionCode === "number" && Number.isFinite(s.minNativeVersionCode)
+        ? Math.max(0, Math.min(9999, Math.floor(s.minNativeVersionCode)))
+        : 0,
+    forceUpdateMessage: s.forceUpdateMessage || "",
+    latestChangelog: s.latestChangelog || "",
   };
 }
